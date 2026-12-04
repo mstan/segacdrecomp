@@ -230,8 +230,13 @@ def capture_profiles(recipe: dict, root: Path, probe: Path, bios: Path, disc: Pa
 
 
 def source_image(source: dict, bios: Path, disc: Path, extracted: Path,
-                 inventory: dict, captures: Path, verified_profiles: dict | None = None) -> bytes:
+                 inventory: dict, captures: Path, verified_profiles: dict | None = None,
+                 *, current_z80_capture: bool = False) -> bytes:
     kind = source.get("kind")
+    capture_digest = None
+    if current_z80_capture and (kind != "probe_capture" or integer(source.get("offset", 0)) != 0 or
+                                integer(source["bytes"]) != z80_native_generate.SNAPSHOT_BYTES):
+        raise RecipeError("current Z80 input must be an entire qualified RAM capture")
     if kind == "derived_bios_vector":
         setup_source, store_source = source["setup_source"], source["store_source"]
         template_source = source["vector_template_source"]
@@ -327,9 +332,12 @@ def source_image(source: dict, bios: Path, disc: Path, extracted: Path,
             raise RecipeError(f"capture source has no verified current profile: {profile}")
         path = relative_path(captures / profile, source["relative_file"])
         artifacts = verified_profiles[profile].get("artifacts", [])
-        if not any(relative_path(captures / profile, artifact["path"]) == path and
-                   artifact["sha256"].lower() == source["file_sha256"].lower() for artifact in artifacts):
+        artifact = next((item for item in artifacts
+                         if relative_path(captures / profile, item["path"]) == path), None)
+        if artifact is None or (not current_z80_capture and
+                                artifact["sha256"].lower() != source["file_sha256"].lower()):
             raise RecipeError(f"capture source is not a verified profile artifact: {path}")
+        capture_digest = artifact["sha256"]
     else:
         raise RecipeError(f"unsupported source kind {kind!r}")
     if source.get("segments"):
@@ -351,14 +359,20 @@ def source_image(source: dict, bios: Path, disc: Path, extracted: Path,
         # qualify this mapping independently of a cache file's name.
     else:
         data = path.read_bytes()
-        checked_hash(data, source["file_sha256"], str(path))
+        checked_hash(data, capture_digest if current_z80_capture else source["file_sha256"], str(path))
         offset, count = integer(source.get("offset", 0)), integer(source["bytes"])
         if offset < 0 or count <= 0 or offset + count > len(data):
             raise RecipeError(f"source slice outside {path}")
         image = data[offset:offset + count]
     if len(image) != integer(source["bytes"]) or not image or len(image) & 1:
         raise RecipeError("source image must have the declared even byte length")
-    checked_hash(image, source["sha256"], "mapped source image")
+    # Z80 RAM contains live data alongside instructions. Qualify a complete
+    # current capture by its original-input/profile/producer provenance, not
+    # equality with an older engine's transient RAM. Native instruction guards
+    # are still generated from these exact bytes. Fixed M68K mappings retain
+    # their declared source and required-guard digests.
+    checked_hash(image, capture_digest if current_z80_capture else source["sha256"],
+                 "mapped source image")
     return image
 
 
@@ -513,7 +527,8 @@ def generate_z80_stages(recipe: dict, output: Path, profiles: dict, bios: Path, 
         for source in stage["sources"]:
             if source.get("kind") != "probe_capture" or integer(source.get("offset", 0)) != 0:
                 raise RecipeError("Z80 source must be an entire qualified probe RAM capture")
-            image = source_image(source, bios, disc, extracted, inventory, output / "captures", profiles)
+            image = source_image(source, bios, disc, extracted, inventory, output / "captures", profiles,
+                                 current_z80_capture=True)
             if len(image) != z80_native_generate.SNAPSHOT_BYTES:
                 raise RecipeError("Z80 source capture must contain 8192 bytes")
             rows.append({"path": str(relative_path(output / "captures" / source["profile"], source["relative_file"])),
