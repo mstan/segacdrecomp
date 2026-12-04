@@ -28,6 +28,7 @@ if(NOT EXISTS "${genesis_root}/runner/video/genesis_bus.h" OR
   message(FATAL_ERROR "Initialize the Genesis dependency and its M68K and Z80 core submodules. See the segacdrecomp README.")
 endif()
 
+include("${genesis_root}/cmake/GenesisBuildProfile.cmake")
 include("${genesis_root}/cmake/SharedCoreIntegration.cmake")
 
 option(SEGACD_BUILD_TOOLS "Build the host generators and Sega CD diagnostic probes" ON)

@@ -21,6 +21,10 @@ BIOS images, game media and generated catalogs stay in local build directories.
   shared Genesis bus, VDP, audio and host code. Its submodule pins select the
   [68000 core](https://github.com/mstan/m68k-recomp-core) and
   [Z80 core](https://github.com/mstan/z80-recomp-core).
+- Sega CD machine and catalog code lives here. The Genesis dependency provides
+  shared components; its former Sega CD machine copy is retired separately.
+  Shared hashing, media, audio, input, persistence and diagnostics use the
+  providers selected by the pinned dependencies.
 - The engine builds with CMake 3.21+ and a C11 compiler. The host catalog tools
   and Python tests use Python 3.10+.
 - A native SDL runner also uses a C++17 compiler, [SDL2](https://github.com/libsdl-org/SDL)
@@ -46,6 +50,11 @@ through CMake. To build a title's native SDL executable, the consumer sets
 catalogs. `SEGACD_BUILD_TOOLS` makes the host generators and BIOS discovery
 probe available independently. The probe runs the original program for catalog
 discovery. The game executes the compiled native catalogs.
+
+Windows builds use MinGW and Ninja. `GENESIS_BUILD_PROFILE=quick` is the
+default for local development and review; `release` selects optimized player
+builds through the same Genesis engine policy. This library integration does
+not yet provide the standard title launcher or counted player fallbacks.
 
 The shared [license](LICENSE.md), [recompiler license](LICENSE-recompiler) and
 [ares notice](runner/cd/ARES-LICENSE.txt) accompany the extracted code.
