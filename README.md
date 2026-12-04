@@ -25,7 +25,7 @@ BIOS images, game media and generated catalogs stay in local build directories.
   shared components; its former Sega CD machine copy is retired separately.
   Shared hashing, media, audio, input, persistence and diagnostics use the
   providers selected by the pinned dependencies.
-- The engine builds with CMake 3.21+ and a C11 compiler. The host catalog tools
+- The pinned dependencies require CMake 3.24+ and a C11 compiler. The host catalog tools
   and Python tests use Python 3.10+.
 - A native SDL runner also uses a C++17 compiler, [SDL2](https://github.com/libsdl-org/SDL)
   and a pinned [recomp-ui](https://github.com/mstan/recomp-ui) runtime. Sonic CD
