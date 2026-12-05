@@ -3,6 +3,10 @@ include_guard(GLOBAL)
 get_filename_component(SEGACD_APP_ENGINE "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(SEGACD_APP_SOURCE_ROOT "${SEGACD_APP_ENGINE}" CACHE PATH "Optional same-revision engine source for incremental development")
 function(genesisrecomp_machine_segacd program input_rom)
+    file(SHA256 "${input_rom}" identity)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," identity "${identity}")
+    file(WRITE "${CMAKE_BINARY_DIR}/segacd_primary_input.h"
+        "static const uint8_t segacd_primary_sha256[][32]={{${identity}}};\n")
     set(SEGACD_BUILD_NATIVE_RUNNER OFF CACHE BOOL "" FORCE)
     set(SEGACD_BUILD_NATIVE_PROGRAM ON CACHE BOOL "" FORCE)
     add_subdirectory("${SEGACD_APP_SOURCE_ROOT}" "${CMAKE_BINARY_DIR}/runtime" EXCLUDE_FROM_ALL)
@@ -32,7 +36,7 @@ function(genesisrecomp_machine_segacd_target target program)
     get_property(defs GLOBAL PROPERTY SEGACD_APP_DEFINITIONS)
     set(cd "${SEGACD_APP_ENGINE}/runner/cd")
     set(gr "${RECOMP_ROOT}/runner")
-    target_include_directories(${target} PRIVATE ${incs} "${cd}" "${gr}" "${gr}/include"
+    target_include_directories(${target} PRIVATE ${incs} "${CMAKE_BINARY_DIR}" "${cd}" "${gr}" "${gr}/include"
         "${gr}/video" "${gr}/external/ymfm/src" "${RECOMP_ROOT}/recompiler/src"
         "${RECOMP_ROOT}/runner/external/clownmdemu" ${SDL2_PARENT_INCLUDE_DIRS})
     target_compile_definitions(${target} PRIVATE ${defs} _CRT_SECURE_NO_WARNINGS

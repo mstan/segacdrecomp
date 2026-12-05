@@ -3,6 +3,7 @@
 #include "app_launcher.h"
 #include "app_config.h"
 #include "input_map.h"
+#include "segacd_primary_input.h"
 #include <SDL2/SDL.h>
 #include <stdio.h>
 #include <string.h>
@@ -43,6 +44,7 @@ int segacd_app_launch(const SegaCDAppTitle *title,const char *settings_path,
     game.bios_filter_desc="Original Sega CD BIOS";
     game.rom_patterns=discs;game.num_rom_patterns=6;game.rom_filter_desc="Original Sega CD disc image";
     game.disc_verify=verify_disc;game.host_persists_paths=1;
+    game.known_sha256=segacd_primary_sha256;game.num_known_sha256=1;
     game.config_path=settings_path;game.keybinds_path=settings_path;
     char *base=SDL_GetBasePath();char assets[4096];
     snprintf(assets,sizeof assets,"%sassets",base?base:"");SDL_free(base);
