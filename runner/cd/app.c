@@ -177,6 +177,7 @@ static int debug_capture(void *user,const char *path,const SegaCDMachine *m)
 }
 int main(int argc,char **argv)
 {
+    SDL_SetMainReady();
     const char *bios_path=NULL,*disc_path=NULL,*backup_path=NULL,*dump_dir=NULL,*wav_path=NULL,*settings_path=NULL;
     const char *disc_identity=NULL;uint8_t expected_disc[32];
     uint64_t frame_limit=0,debug_port=0,view_width=0;int headless=0,mute=0,debug_requested=0,start_paused=0,scripted_input_only=0;
