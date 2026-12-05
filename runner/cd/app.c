@@ -1,4 +1,6 @@
+#ifndef SDL_MAIN_HANDLED
 #define SDL_MAIN_HANDLED
+#endif
 #include <recomp_input.h>
 /* Small original-program consumer for the reusable Sega CD machine.
  * Window/audio delivery never drives emulated clocks. */
