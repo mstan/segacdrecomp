@@ -768,7 +768,7 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
         endif()
       endforeach()
 
-      if(SEGACD_BUILD_NATIVE_RUNNER)
+      if(SEGACD_BUILD_NATIVE_RUNNER OR SEGACD_BUILD_NATIVE_PROGRAM)
         if(NOT SEGACD_BIOS_PROBE_Z80_MODULE_DIR)
           message(FATAL_ERROR "The native runner requires a generated Z80 module")
         endif()
@@ -791,6 +791,10 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
         add_library(segacd_owned_native_program STATIC ${native_catalog_sources})
         target_include_directories(segacd_owned_native_program PRIVATE ${native_includes})
         target_compile_features(segacd_owned_native_program PRIVATE c_std_11)
+        if(SEGACD_BUILD_NATIVE_PROGRAM AND NOT SEGACD_BUILD_NATIVE_RUNNER)
+          # The companion provider links this library through add_title.
+          return()
+        endif()
         if(NOT SEGACD_GAME_TARGET OR NOT SEGACD_GAME_SOURCES)
           message(FATAL_ERROR "A native runner requires SEGACD_GAME_TARGET and SEGACD_GAME_SOURCES from its consumer.")
         endif()
