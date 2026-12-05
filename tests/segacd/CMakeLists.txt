@@ -793,6 +793,10 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
         target_compile_features(segacd_owned_native_program PRIVATE c_std_11)
         if(SEGACD_BUILD_NATIVE_PROGRAM AND NOT SEGACD_BUILD_NATIVE_RUNNER)
           # The companion provider links this library through add_title.
+          include("${genesis_root}/cmake/GenesisRecompOptimization.cmake")
+          foreach(native_target segacd_owned_native_program segacd_machine segacd_devices segacd_disc_image)
+            genesisrecomp_native_optimization(${native_target})
+          endforeach()
           return()
         endif()
         if(NOT SEGACD_GAME_TARGET OR NOT SEGACD_GAME_SOURCES)

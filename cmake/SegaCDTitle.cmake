@@ -46,6 +46,8 @@ function(genesisrecomp_machine_segacd_target target program)
     target_compile_definitions(segacd_machine PRIVATE GENESIS_HD_JOBS=1
         GENESIS_ENGINE_WORKERS=$<BOOL:${GENESIS_ENGINE_WORKERS}>)
     target_link_libraries(${target} PRIVATE segacd_owned_native_program segacd_machine segacd_disc_image SDL2::SDL2)
+    include("${RECOMP_ROOT}/cmake/GenesisRecompOptimization.cmake")
+    genesisrecomp_native_optimization(${target})
     set_property(TARGET ${target} PROPERTY GENESIS_COMPANION_ROOT "${SEGACD_APP_ENGINE}")
     set_property(TARGET ${target} PROPERTY RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/runtime")
     if(NOT WIN32)
