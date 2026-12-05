@@ -319,7 +319,7 @@ endif()
 # The host generator and its compiled synthetic output validate the new shared
 # step-emission seam. Cross builds still compile the portable device tests;
 # generated execution tests need a runnable host toolchain.
-if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_BUILD_NATIVE_RUNNER))
+if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_BUILD_NATIVE_RUNNER OR SEGACD_BUILD_NATIVE_PROGRAM))
   m68k_recomp_core_sources(step_sources genesis)
   m68k_recomp_core_include_dirs(step_includes genesis)
   if(BUILD_TESTING)
