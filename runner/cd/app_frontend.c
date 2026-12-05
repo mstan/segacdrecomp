@@ -50,7 +50,8 @@ int segacd_app_launch(const SegaCDAppTitle *title,const char *settings_path,
     snprintf(assets,sizeof assets,"%sassets",base?base:"");SDL_free(base);
     int result=genesis_app_launcher_run(title->name,&settings,&game,assets,disc,selected_disc,disc_capacity);
     fprintf(stdout,"Launcher Play result=%d title=%s version=%s\n",result,title->name,title->version);fflush(stdout);
-    if(result!=1)return 0;
+    if(result==1)return 0;
+    if(result!=0){fprintf(stderr,"The shared launcher could not start (result=%d)\n",result);return -1;}
     snprintf(selected_bios,bios_capacity,"%s",settings.bios_path);
     return 1;
 }

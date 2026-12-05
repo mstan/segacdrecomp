@@ -228,9 +228,10 @@ int main(int argc,char **argv)
         settings_path=default_settings;
     }
     char selected_disc[4096]={0}, selected_bios[512]={0};
-    if(!segacd_app_launch(title,settings_path,bios_path,disc_path,
-                          selected_bios,sizeof selected_bios,selected_disc,sizeof selected_disc)) {
-        SDL_Quit();return 0;
+    int launch=segacd_app_launch(title,settings_path,bios_path,disc_path,
+                          selected_bios,sizeof selected_bios,selected_disc,sizeof selected_disc);
+    if(launch!=1) {
+        SDL_Quit();return launch<0?2:0;
     }
     bios_path=selected_bios;disc_path=selected_disc;
     static uint8_t bios[SEGACD_BIOS_BYTES];char error[512];
@@ -363,7 +364,23 @@ int main(int argc,char **argv)
         if(!genesis_persist_destroy(backup_writer)&&!exit_code)exit_code=4;
     } else if(!exit_code&&memcmp(persisted,machine.devices.backup,sizeof persisted)&&segacd_backup_store(backup_path,machine.devices.backup)!=SEGACD_BACKUP_OK)exit_code=4;
     if(dump_dir&&!dump_state(dump_dir))exit_code=4;
+    if(dump_dir) {
+        char path[4096];int n=snprintf(path,sizeof path,"%s/frame.ppm",dump_dir);
+        if(n<0||(size_t)n>=sizeof path||!debug_capture(NULL,path,&machine))exit_code=4;
+    }
     SegaCDNativeAudioStats stats;segacd_native_audio_get_stats(audio,&stats);
+    for(unsigned cpu=0;cpu<2;++cpu) {
+        unsigned missed=machine.coordinator.last_result==M68K_STEP_MISS&&
+            machine.coordinator.last_cpu==cpu;
+        printf("CPU %s native=%llu interpreted=%llu missed=%u lastPC=%06X\n",
+            cpu?"sub68000":"main68000",
+            (unsigned long long)machine.coordinator.native_steps[cpu],
+            (unsigned long long)machine.coordinator.floor_steps[cpu],missed,
+            machine.coordinator.cpu[cpu].state.regs.PC);
+    }
+    printf("CPU z80 native=%llu interpreted=0 missed=%u lastPC=%04X missPC=%04X\n",
+        (unsigned long long)machine.z80.retired,machine.z80.result==SEGACD_Z80_MISS,
+        machine.z80.state.pc,machine.z80.miss_pc);
     uint64_t bios_completed=0,bios_declined=0;
     segacd_bios_services_stats(&bios_completed,&bios_declined);
     printf("BIOS table services completed=%llu declined=%llu\n",

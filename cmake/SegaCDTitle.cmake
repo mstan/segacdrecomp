@@ -14,7 +14,7 @@ function(genesisrecomp_machine_segacd program input_rom)
     get_target_property(defs segacd_bios_dual_probe COMPILE_DEFINITIONS)
     set_property(GLOBAL PROPERTY SEGACD_APP_INCLUDES "${incs}")
     set_property(GLOBAL PROPERTY SEGACD_APP_DEFINITIONS "${defs}")
-    set(cd "${SEGACD_APP_ENGINE}/runner/cd")
+    set(cd "${SEGACD_APP_SOURCE_ROOT}/runner/cd")
     set(gr "${RECOMP_ROOT}/runner")
     set(runner "${cd}/app.c" "${cd}/app_frontend.c" "${cd}/presentation.c" "${cd}/presentation_ui.c"
       "${cd}/bios_services.c" "${cd}/bios_tables.c" "${cd}/backup.c" "${cd}/audio_mix.c" "${cd}/audio_native.c" "${cd}/debug.c"
@@ -30,11 +30,12 @@ function(genesisrecomp_machine_segacd program input_rom)
     set(generated_DIR "${SEGACD_BIOS_PROBE_MODULE_DIR}" PARENT_SCOPE)
     set(generated_ROM "${input_rom}" PARENT_SCOPE)
     set(generated_CODE_MAP "${SEGACD_BIOS_PROBE_MODULE_DIR}/segacd_bios_code.map" PARENT_SCOPE)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/runtime" PARENT_SCOPE)
 endfunction()
 function(genesisrecomp_machine_segacd_target target program)
     get_property(incs GLOBAL PROPERTY SEGACD_APP_INCLUDES)
     get_property(defs GLOBAL PROPERTY SEGACD_APP_DEFINITIONS)
-    set(cd "${SEGACD_APP_ENGINE}/runner/cd")
+    set(cd "${SEGACD_APP_SOURCE_ROOT}/runner/cd")
     set(gr "${RECOMP_ROOT}/runner")
     target_include_directories(${target} PRIVATE ${incs} "${CMAKE_BINARY_DIR}" "${cd}" "${gr}" "${gr}/include"
         "${gr}/video" "${gr}/external/ymfm/src" "${RECOMP_ROOT}/recompiler/src"
