@@ -38,6 +38,7 @@ int main(int argc,char**argv)
     CHECK(argc==3);M68kStepContext a,b;
     for(unsigned variant=0;variant<2;++variant) {
         prepare(&a,&ma);prepare(&b,&mb);load(&ma,argv[variant+1]);load(&mb,argv[variant+1]);
+        CHECK(variant?fixture_b_bind_image(ma.bytes+0x1000,32):fixture_a_bind_image(ma.bytes+0x1000,32));
         const M68kStepModule*module=variant?&fixture_b_module:&fixture_a_module;
         for(unsigned n=0;!a.state.stopped && n<40;++n) {
             CHECK(m68k_step_module_execute(&a,module)==M68K_STEP_OK);step(&b);

@@ -65,7 +65,7 @@ int main(int argc,char **argv)
 {
     if(argc!=3 && argc!=4){fprintf(stderr,"usage: segacd_bios_probe BIOS INSTRUCTION_LIMIT [PRIVATE_DUMP_DIRECTORY]\n");return 2;}
     FILE*f=fopen(argv[1],"rb");if(!f || fread(g_rom,1,SEGACD_BIOS_BYTES,f)!=SEGACD_BIOS_BYTES || fgetc(f)!=EOF || fclose(f))return 2;
-    if(!segacd_init(&cd,g_rom,SEGACD_BIOS_BYTES) || !m68k_step_module_valid(&segacd_bios_module))return 2;
+    if(!segacd_bios_bind_image(g_rom,SEGACD_BIOS_BYTES)||!segacd_init(&cd,g_rom,SEGACD_BIOS_BYTES) || !m68k_step_module_valid(&segacd_bios_module))return 2;
     gvdp_init(&vdp);gbus_init(&genesis,&vdp);vdp.bus_read=dma_read;
     M68kStepBus ops={read8,read16,write8,write16,fetch,0,0,0};m68k_step_init(&cpu,&ops,NULL);
     M68kStepResult status=m68k_step_reset(&cpu);if(status!=M68K_STEP_OK)return 3;

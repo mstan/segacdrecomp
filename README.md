@@ -59,6 +59,22 @@ not yet provide the standard title launcher or counted player fallbacks.
 The shared [license](LICENSE.md), [recompiler license](LICENSE-recompiler) and
 [ares notice](runner/cd/ARES-LICENSE.txt) accompany the extracted code.
 
+Catalog generation pins Z80 reachable instruction bytes in the title recipe.
+It walks reset, IM1, NMI and direct control flow with the pinned shared decoder;
+additional indirect targets are title data. Unobserved indirect sites are
+reported. Whole-RAM capture hashes record provenance and are not code pins.
+`--z80-decoder` can select the built `segacd_z80_code_map` tool; otherwise the
+generator builds that target beside its 68000 generator when necessary.
+
+Generated 68000 descriptors contain zero expected words. Private build-tree
+instruction maps supply audit words; verified original-input images supply
+runtime guard words before catalog registration. `--resume` checks original
+inputs, procedure identity, artifact integrity and fixed code pins. Producer
+hashes identify the historical producer, without requiring it to be the newest
+tool. After reviewing an emitter change, `--refresh-generator` regenerates
+metadata incrementally and preserves unchanged operation files and objects.
+Runtime input caches and instruction maps are never release resources.
+
 ## Release tools
 
 `tools/segacd/stage_release_runtime.ps1 -StageDir PATH [-RuntimeDir PATH]`

@@ -36,12 +36,16 @@ static unsigned run_combined(M68kStepContext*c,const M68kStepModule*delta,
 }
 int main(int argc,char **argv)
 {
-    CHECK(argc==3);CHECK(m68k_step_module_valid(&fixture_a_module));CHECK(m68k_step_module_valid(&fixture_b_module));
+    CHECK(argc==3);
+    Memory ma={0},mb={0};load(&ma,argv[1]);load(&mb,argv[2]);
+    CHECK(fixture_a_bind_image(ma.bytes+0x1000,32));
+    CHECK(fixture_b_bind_image(mb.bytes+0x1000,32));
+    CHECK(fixture_delta_bind_image(ma.bytes+0x1000,32));
+    CHECK(m68k_step_module_valid(&fixture_a_module));CHECK(m68k_step_module_valid(&fixture_b_module));
     CHECK(m68k_step_module_valid(&fixture_delta_module));
     CHECK(fixture_a_module.count==7 && fixture_a_module.image_base==0x1000 && fixture_a_module.image_size==32);
     CHECK(fixture_delta_module.count==fixture_a_module.count-1);
     CHECK(fixture_a_module.image_crc32!=fixture_b_module.image_crc32);
-    Memory ma={0},mb={0};load(&ma,argv[1]);load(&mb,argv[2]);
     M68kStepBus bus={read8,read16,write8,write16,read16,0,0,0};M68kStepContext a,b;
     m68k_step_init(&a,&bus,&ma);m68k_step_init(&b,&bus,&mb);
     a.state.regs.PC=b.state.regs.PC=0x1000;a.state.regs.A[7]=b.state.regs.A[7]=0x800;a.state.regs.SR=b.state.regs.SR=0x2000;

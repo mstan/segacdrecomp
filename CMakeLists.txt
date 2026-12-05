@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.24)
 project(segacdrecomp LANGUAGES C CXX)
 
 set(RECOMP_SHARED_CORE_ROOT "" CACHE PATH "Optional shared core checkout root")
