@@ -303,9 +303,11 @@ if(BUILD_TESTING)
   if(Python3_Interpreter_FOUND)
     add_test(NAME segacd_native_catalog_compact COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/native_catalog_compact_test.py")
-    add_test(NAME segacd_disc_converter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/disc_image_test.py")
+    add_test(NAME segacd_disc_converter COMMAND "${Python3_EXECUTABLE}" "${genesis_root}/tools/segacd/test_disc_image.py")
     add_test(NAME segacd_owned_programs COMMAND "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/segacd/test_sgcd_owned_extract.py")
+      "${genesis_root}/tools/segacd/test_sgcd_owned_extract.py")
+    add_test(NAME segacd_owned_media COMMAND "${Python3_EXECUTABLE}"
+      "${genesis_root}/tools/segacd/test_owned_media.py")
     add_test(NAME segacd_z80_native_generation COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/z80_native_generate_test.py")
   endif()

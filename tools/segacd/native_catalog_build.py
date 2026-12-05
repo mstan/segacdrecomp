@@ -187,13 +187,10 @@ def validate_owned_inputs(bios_path: Path, disc_path: Path) -> dict:
     disc_path = disc_path.resolve(strict=True)
     if not disc_path.is_file():
         raise BuildInputError("SGCD input is not a regular file")
-    extractor_path = Path(__file__).with_name("sgcd_owned_extract.py")
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("segacd_sgcd_owned_extract", extractor_path)
-    if spec is None or spec.loader is None:
-        raise BuildInputError("cannot load the SGCD format validator")
-    extractor = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(extractor)
+    try:
+        from .shared_media import sgcd_owned_extract as extractor
+    except ImportError:
+        from shared_media import sgcd_owned_extract as extractor
     try:
         image = extractor.SGCD(disc_path)
     except Exception as error:

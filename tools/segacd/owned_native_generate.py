@@ -20,11 +20,12 @@ import subprocess
 import sys
 
 try:
-    from . import m68k_catalog, native_catalog_build, sgcd_owned_extract, z80_native_generate, z80_reachable
+    from . import m68k_catalog, native_catalog_build, z80_native_generate, z80_reachable
+    from .shared_media import sgcd_owned_extract
 except ImportError:
     import m68k_catalog
     import native_catalog_build
-    import sgcd_owned_extract
+    from shared_media import sgcd_owned_extract
     import z80_native_generate
     import z80_reachable
 
