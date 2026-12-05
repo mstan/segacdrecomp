@@ -783,7 +783,7 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
         set(GENESIS_RUNNER_ENGINE_ROOT "${genesis_root}")
         include("${genesis_root}/cmake/GenesisRecompWindows.cmake")
         get_target_property(native_catalog_sources segacd_bios_dual_probe SOURCES)
-        list(FILTER native_catalog_sources EXCLUDE REGEX "(bios_dual_probe|bios_services|bios_tables|segacd_coordinator|genesis_bus|genesis_vdp|z80_native|m68k_step)\\.c$")
+        list(FILTER native_catalog_sources EXCLUDE REGEX "(bios_dual_probe|bios_services|bios_tables|program_inputs|segacd_coordinator|genesis_bus|genesis_vdp|z80_native|m68k_step)\\.c$")
         get_target_property(native_includes segacd_bios_dual_probe INCLUDE_DIRECTORIES)
         get_target_property(native_definitions segacd_bios_dual_probe COMPILE_DEFINITIONS)
         add_library(segacd_owned_native_program STATIC ${native_catalog_sources})
