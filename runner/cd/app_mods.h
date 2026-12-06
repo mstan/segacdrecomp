@@ -8,7 +8,7 @@ extern "C" {
 typedef int (*SegaCDModImageLoader)(void *,uint8_t *,size_t);
 typedef int (*SegaCDModHook)(void *,const char *);
 typedef void (*SegaCDModFinish)(void *,int);
-/* One selected, engine-resolved batch, as in the Genesis transaction API.
+/* Engine-resolved batches, as in the Genesis transaction API.
  * No new package/patch parser; the existing core owns guards and rollback.
  * Identity is SHA256(original BIOS SHA256 || original disc SHA256). */
 int segacd_mod_initialize(const char *,const uint8_t bios[32],const uint8_t disc[32]);

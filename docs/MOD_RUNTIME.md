@@ -9,7 +9,7 @@ The game id is the settings filename without `-settings.ini`. Input identity is
 SHA-256 of the concatenated original BIOS and disc SHA-256 values; BIOS-only
 applications use 32 zero disc bytes. Disk inputs are never destinations.
 
-Trusted engine hooks submit a complete resolved batch through
+Trusted engine hooks submit resolved batches, including later runtime batches, through
 `segacd_mod_apply`, using the existing `rmod_patch` and `rmod_hook` structures.
 Spaces are `main-ram` (`ram` is its canonicalized compatibility alias),
 `prg-ram`, `word-ram`, `z80-ram`, `bios`, and `program.<catalog-image-name>`.
@@ -17,7 +17,11 @@ RAM uses physical backing-storage offsets. BIOS writes invalidate the
 machine's immutable-BIOS qualification. The common runtime checks expected
 bytes and conflicting claims, returns the plan fingerprint, and restores bytes
 on transaction failure. Trusted hook callbacks retain the core's non-throwing
-and private-state rollback contract. Register package/feature owners with
+and private-state rollback contract. Each batch checks the current expected
+bytes and conflicts within that batch, like the Genesis API; a deliberate
+later update must name the bytes the previous batch left. Hook callbacks are
+scoped to their batch and are not reactivated by later program loads.
+Register package/feature owners with
 `segacd_mod_owner` so refusals appear on their existing Mods rows.
 
 Program images have lazily loaded, qualified original copies. Their data
@@ -26,7 +30,9 @@ when the program is loaded. The host may call `segacd_mod_program_loaded` at
 an explicit load boundary. The application's existing host-advance observer
 also recognizes entry into a complete original image at a safe CPU boundary,
 then applies its changed data ranges before the next operation. It checks
-each entry episode once, so a guard refusal leaves the game running.
+each entry episode once, so a guard refusal leaves the game running and
+reports the refusal on the registered Mods rows. A noncontiguous program view
+reports that an explicit load notification is required.
 
 Automatic recognition covers contiguous Main work RAM, Main 2-Mbit Word RAM
 and Sub PRG RAM. Banked 1-Mbit program views, relocated/partially initialized

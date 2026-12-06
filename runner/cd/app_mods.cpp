@@ -27,11 +27,16 @@ struct Session {
     std::thread::id owner=std::this_thread::get_id();
     SegaCDModHook hook=nullptr;SegaCDModFinish finish=nullptr;void *hook_user=nullptr;
     void (*advance)(void *,uint64_t)=nullptr;
-    bool activated=false,busy=false;
+    bool busy=false;
     ~Session(){rmod_destroy(runtime);}
 };
 std::unique_ptr<Session> session;
 void observe(void *,uint64_t);
+void refuse(Session& s,const std::string& message) {
+    s.error=message;std::fprintf(stderr,"Mod not applied: %s\n",s.error.c_str());
+    for(const auto& owner:s.owners)
+        genesis_preloaded_mod_report_error(owner.first.c_str(),owner.second.c_str(),s.error.c_str());
+}
 uint8_t *region(Session& s,const char *name,uint64_t at,size_t n) {
     if(!s.machine||!name)return nullptr;
     uint8_t *data=nullptr;size_t size=0;
@@ -81,8 +86,7 @@ int apply(Session& s,const rmod_patch *p,size_t n,const rmod_hook *h,size_t hn,u
     int result=rmod_bind_plan(s.runtime,s.game.c_str(),s.identity.c_str(),hex)?
         rmod_apply(s.runtime,normalized.data(),n,h,hn,&engine,out):0;
     s.error=rmod_error(s.runtime);
-    if(result!=1){std::fprintf(stderr,"Mod not applied: %s\n",s.error.c_str());
-        for(const auto& owner:s.owners)genesis_preloaded_mod_report_error(owner.first.c_str(),owner.second.c_str(),s.error.c_str());}
+    if(result!=1)refuse(s,s.error);
     // Direct bounded byte writes cannot fail during restoration. A negative
     // core result remains loud instead of continuing with corrupted memory.
     if(result<0){std::fputs("Mod rollback could not restore memory\n",stderr);std::abort();}
@@ -99,12 +103,15 @@ uint8_t *loaded(Session& s,Program& p) {
 void observe(void *user,uint64_t clock) {
     if(!session)return;auto& s=*session;
     if(s.advance)s.advance(user,clock);
-    if(s.busy||s.machine->coordinator.busy[0]||s.machine->coordinator.busy[1])return;
+    if(s.busy||s.machine->coordinator.busy[0]||s.machine->coordinator.busy[1]||s.machine->z80.in_step)return;
     for(auto& item:s.programs){auto& p=item.second;if(p.patched.empty()||p.patched==p.original)continue;
         uint32_t pc=s.machine->coordinator.cpu[p.cpu].state.regs.PC;
         bool inside=pc>=p.base&&uint64_t(pc)-p.base<p.size;
         if(inside&&!p.inside){auto *bytes=loaded(s,p);
-            if(bytes&&!std::memcmp(bytes,p.original.data(),p.size))segacd_mod_program_loaded(item.first.c_str(),bytes,p.size);
+            if(!bytes)refuse(s,"The loaded program needs an explicit mod load notification.");
+            else if(std::memcmp(bytes,p.original.data(),p.size))
+                refuse(s,"Expected-byte guard failed for the loaded program.");
+            else segacd_mod_program_loaded(item.first.c_str(),bytes,p.size);
         }
         p.inside=inside;
     }
@@ -137,10 +144,11 @@ extern "C" void segacd_mod_program(const char *name,unsigned cpu,uint32_t base,s
 extern "C" int segacd_mod_apply(const char *plan,const rmod_patch *p,size_t n,const rmod_hook *h,size_t hn,
     SegaCDModHook callback,SegaCDModFinish end,void *u,uint8_t out[32]) {
     if(!session||!plan||!out)return 0;auto& s=*session;
-    if(s.activated){s.error="Choose the complete mod plan before starting the game.";return 0;}
     s.plan=plan;s.hook=callback;s.finish=end;s.hook_user=u;
     int result=apply(s,p,n,h,hn,out);
-    if(result==1){s.activated=true;
+    /* Hook activation belongs to this batch, not a later program load. */
+    s.hook=nullptr;s.finish=nullptr;s.hook_user=nullptr;
+    if(result==1&&s.machine->coordinator.host_advance!=observe){
         for(const auto& item:s.programs)if(!item.second.patched.empty()&&item.second.patched!=item.second.original){
             s.advance=s.machine->coordinator.host_advance;s.machine->coordinator.host_advance=observe;break;
         }
