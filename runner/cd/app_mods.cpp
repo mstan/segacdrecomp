@@ -56,7 +56,7 @@ uint8_t *region(Session& s,const char *name,uint64_t at,size_t n) {
 int begin(void *user) {
     auto& s=*(Session *)user;
     if(s.busy||s.owner!=std::this_thread::get_id()||!s.machine||
-       s.machine->coordinator.busy[0]||s.machine->coordinator.busy[1])return 0;
+       s.machine->coordinator.busy[0]||s.machine->coordinator.busy[1]||s.machine->z80.in_step)return 0;
     s.busy=true;return 1;
 }
 int read(void *u,const char *space,uint64_t at,uint8_t *out,size_t n) {

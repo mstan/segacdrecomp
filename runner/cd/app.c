@@ -256,12 +256,6 @@ int main(int argc,char **argv)
         segacd_image_set_async_host(image,&host);
         segacd_coordinator_media_cancel(&machine.coordinator,media_cancel);
     }
-#ifndef SEGACD_IMMUTABLE_CODE
-#define SEGACD_IMMUTABLE_CODE 1
-#endif
-    /* Qualify the original BIOS before trusted mod activation. A BIOS write
-     * invalidates this qualification and must not be blessed afterwards. */
-    (void)segacd_machine_immutable_bios(&machine,SEGACD_IMMUTABLE_CODE);
     if(!GENESIS_LLE_BUILD) {
         segacd_bios_services_install(&machine.coordinator,bios,sizeof bios);
         if(title->install_services)title->install_services(&machine,image);
@@ -311,6 +305,14 @@ int main(int argc,char **argv)
     GenesisPersistWriter *backup_writer=genesis_persist_create(backup_path,persisted,
         sizeof persisted,segacd_atomic_file_store);
     segacd_app_record_start(title,bios,image?segacd_image_sha256(image):NULL,persisted,settings_path);
+#ifndef SEGACD_IMMUTABLE_CODE
+#define SEGACD_IMMUTABLE_CODE 1
+#endif
+    /* Capture the final host callbacks, as on an unmodded start. Only the
+     * original BIOS may qualify; a trusted mod's writes never become a new
+     * immutable baseline. The original input buffer remains read-only. */
+    (void)segacd_machine_immutable_bios(&machine,
+        SEGACD_IMMUTABLE_CODE&&!memcmp(machine.devices.bios,bios,sizeof bios));
     int quit=0,paused=0,exit_code=0;
     while(!quit&&(!frame_limit||machine.frames<frame_limit)) {
         if(backup_writer&&!genesis_persist_poll(backup_writer)) {
