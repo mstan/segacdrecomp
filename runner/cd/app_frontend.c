@@ -15,13 +15,24 @@
 static const SegaCDAppTitle *active;
 static const uint8_t segacd_primary_sha256[][32]=SEGACD_PRIMARY_SHA256;
 static char library_bios[4096],library_disc[4096];
-static void launcher_error(const char *message)
+static void show_error(const char *prefix,const char *message)
 {
-    fprintf(stderr,"Disc preparation: %s\n",message);
+    fprintf(stderr,"%s%s\n",prefix,message);
     /* Scripted hidden runs retain the same error text without opening a
      * desktop dialog. Interactive failures are attached to this app's window. */
     if(!SDL_getenv("LNG_TEST_HIDDEN"))
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,active->name,message,SDL_GetKeyboardFocus());
+}
+static void launcher_error(const char *message){show_error("Disc preparation: ",message);}
+/* The disc's own system header (sector 0, offset 0x1F0) names its regions. */
+static void disc_region(SegaCDImage *image,char *out,size_t capacity)
+{
+    uint8_t raw[2352];
+    if(!segacd_image_read(image,0,raw)||memcmp(raw+16,"SEGADISCSYSTEM",14))return;
+    const uint8_t *code=raw+16+0x1f0;int j=0,u=0,e=0;
+    for(int i=0;i<3;++i){j|=code[i]=='J';u|=code[i]=='U';e|=code[i]=='E';}
+    const char *name=j+u+e>1?"Multi":u?"NTSC-U":j?"NTSC-J":e?"PAL":NULL;
+    if(name)snprintf(out,capacity,"%s",name);
 }
 static int save_pick(const char *file,const char *path)
 {
@@ -61,7 +72,11 @@ static int verify_disc(const char *path,RecompLauncherCDiscVerify *out)
         path=prepared;
     }
     SegaCDImage *image=segacd_image_open_expected(path,NULL,error,sizeof error);
-    if(image){out->iso_ok=active->accept_disc(segacd_image_sha256(image));segacd_image_close(image);}
+    if(image){
+        out->iso_ok=active->accept_disc(segacd_image_sha256(image));
+        disc_region(image,out->region,sizeof out->region);
+        segacd_image_close(image);
+    }
     out->verdict=out->iso_ok?1:3;
     if(!image&&error[0])launcher_error(error);
     return 1; /* A filled refusal is handled; never synthesize a success. */
@@ -117,7 +132,10 @@ int segacd_app_launch(const SegaCDAppTitle *title,const char *settings_path,
     genesis_app_launcher_finish(result,&settings,&game,settings_path,NULL,selected_disc);
     fprintf(stdout,"Launcher Play result=%d title=%s version=%s\n",result,title->name,title->version);fflush(stdout);
     if(result==1)return 0;
-    if(result!=0){fprintf(stderr,"The shared launcher could not start (result=%d)\n",result);return -1;}
+    if(result!=0){
+        char message[96];snprintf(message,sizeof message,"The shared launcher could not start (result=%d).",result);
+        show_error("",message);return -1;
+    }
     if(title->requires_disc){const char *extension=strrchr(selected_disc,'.');
         if(extension&&!SDL_strcasecmp(extension,".cue")){
             char prepared[4096]={0},error[512]={0};
@@ -132,7 +150,7 @@ int segacd_app_launch(const SegaCDAppTitle *title,const char *settings_path,
     }
     const char *picked_bios=title->requires_disc?settings.bios_path:selected_disc;
     if(strlen(picked_bios)>=bios_capacity||persist_setup(NULL,selected_disc,picked_bios)){
-        fprintf(stderr,"Cannot remember the selected Sega CD files\n");return -1;
+        show_error("","Cannot remember the selected Sega CD files.");return -1;
     }
     snprintf(selected_bios,bios_capacity,"%s",picked_bios);
     return 1;
