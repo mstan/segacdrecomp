@@ -34,6 +34,7 @@ function(genesisrecomp_machine_segacd program input_rom)
             COMMAND segacd_module_recompiler "${input_rom}" "${bios_output}" segacd_bios 0 --all
             DEPENDS segacd_module_recompiler "${input_rom}" VERBATIM)
         add_library(segacd_owned_native_program OBJECT ${bios_sources})
+        set_property(TARGET segacd_owned_native_program PROPERTY GENESIS_NATIVE_IPO_DISABLED TRUE)
         target_include_directories(segacd_owned_native_program PRIVATE "${bios_output}")
         target_link_libraries(segacd_owned_native_program PRIVATE segacd_machine)
         set(incs "${bios_output}")
