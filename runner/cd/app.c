@@ -24,6 +24,7 @@
 #include "execution_profile.h"
 #include "bios_services.h"
 #include "presentation.h"
+#include "build_quality.h"
 
 #include "audio.h"
 #include "engine_worker.h"
@@ -157,6 +158,8 @@ static int debug_capture(void *user,const char *path,const SegaCDMachine *m)
 int main(int argc,char **argv)
 {
     SDL_SetMainReady();
+    /* Compiled build profile and title/engine/UI/companion commits. */
+    genesis_build_quality_report();
     const char *bios_path=NULL,*disc_path=NULL,*backup_path=NULL,*dump_dir=NULL,*wav_path=NULL,*settings_path=NULL;
     const char *disc_identity=NULL;uint8_t expected_disc[32];
     uint64_t frame_limit=0,view_width=0;

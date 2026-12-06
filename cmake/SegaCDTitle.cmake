@@ -53,7 +53,7 @@ function(genesisrecomp_machine_segacd program input_rom)
       "${gr}/video/genesis_raster_jobs.c" "${gr}/video/genesis_hd_gpu.c"
       "${gr}/audio.c" "${gr}/engine_worker.c" "${gr}/host_stream.c" "${gr}/persist_writer.c" "${gr}/host_atomic_file.c"
       "${gr}/app_launcher.c" "${gr}/app_config.c" "${gr}/input_map.c"
-      "${gr}/gamepad.c" "${gr}/preloaded_mods.cpp" "${gr}/host_wait.c"
+      "${gr}/gamepad.c" "${gr}/preloaded_mods.cpp" "${gr}/host_wait.c" "${gr}/build_quality.c"
       "${gr}/audio/sn76489.c" "${gr}/audio/ym2612_ymfm.cpp"
       "${gr}/external/ymfm/src/ymfm_opn.cpp" "${gr}/external/ymfm/src/ymfm_ssg.cpp"
       "${gr}/external/ymfm/src/ymfm_adpcm.cpp" "${gr}/external/ymfm/src/ymfm_pcm.cpp")
@@ -67,6 +67,9 @@ function(genesisrecomp_machine_segacd program input_rom)
         set_property(GLOBAL PROPERTY SEGACD_APP_INCLUDES "${incs}")
     endif()
     set(runner "${runner}" PARENT_SCOPE)
+    # The shared build-info header stamps this companion commit beside the
+    # title, engine and UI commits (build_quality.c, release packaging).
+    set(GENESIS_COMPANION_ROOT "${SEGACD_APP_ENGINE}" PARENT_SCOPE)
     set(generated "" PARENT_SCOPE)
     set(generated_TARGET segacd_owned_native_program PARENT_SCOPE)
     set(generated_DIR "${bios_output}" PARENT_SCOPE)
