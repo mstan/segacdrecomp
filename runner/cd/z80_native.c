@@ -1,4 +1,6 @@
 #include "z80_native.h"
+#include "execution_profile.h"
+#include "z80_interpreter_bridge.h"
 #include <setjmp.h>
 #include <string.h>
 
@@ -16,6 +18,7 @@ static jmp_buf fault_escape;
 static uint64_t cycle_start,time_start,remainder_start,wait_charge;
 static uint64_t synchronized_time,wait_ticks_start;
 static int interval_mode,synchronized_valid,synchronized_published;
+static int instruction_interpreted;
 
 static void fail(SegaCDZ80Result r,M68kStepResult bus)
 {
@@ -96,9 +99,43 @@ void sms_io_out(uint8_t p,uint8_t v)
 int sms_slot_bank(uint16_t a){(void)a;return 0;}
 void sms_halt(void){g_z80.halted=true;}
 void sms_sync(void){if(active)synchronize(1);}
+typedef struct {
+    z80 *cpu;
+    uint64_t before;
+    unsigned long legacy_before;
+} InterpreterBoundary;
+static void publish_interpreter(void *user)
+{
+    InterpreterBoundary *boundary=user;
+    recomp_z80_publish_interpreter(&g_z80,boundary->cpu,boundary->before,boundary->legacy_before);
+}
+static uint8_t floor_read(void *user,uint16_t address)
+{publish_interpreter(user);return sms_read8(address);}
+static void floor_write(void *user,uint16_t address,uint8_t value)
+{publish_interpreter(user);sms_write8(address,value);}
+static uint8_t floor_in(z80 *cpu,uint8_t port)
+{publish_interpreter(cpu->userdata);return sms_io_in(port);}
+static void floor_out(z80 *cpu,uint8_t port,uint8_t value)
+{publish_interpreter(cpu->userdata);sms_io_out(port,value);}
+static void interpret_instruction(void)
+{
+    z80 legacy;z80_init(&legacy);
+    InterpreterBoundary boundary={&legacy,g_z80.cyc,(unsigned long)g_z80.cyc};
+    legacy.userdata=&boundary;
+    legacy.read_byte=floor_read;legacy.write_byte=floor_write;
+    legacy.port_in=floor_in;legacy.port_out=floor_out;
+    recomp_z80_interpret_one(&legacy,&g_z80);
+    instruction_interpreted=1;
+}
 void sms_dispatch_miss(uint16_t pc)
 {
-    if(active){synchronize(1);active->miss_pc=pc;fail(SEGACD_Z80_MISS,M68K_STEP_MISS);}
+    if(!active)return;
+    synchronize(1);active->miss_pc=pc;segacd_miss_record(&active->misses,pc);
+#if GENESIS_QA_STOP
+    fail(SEGACD_Z80_MISS,M68K_STEP_MISS);
+#else
+    interpret_instruction();
+#endif
 }
 void sms_diff_abort(void){if(active){synchronize(1);fail(SEGACD_Z80_BAD_MODULE,M68K_STEP_MISS);}}
 void sms_diff_enter(uint16_t pc){(void)pc;}
@@ -120,7 +157,7 @@ static void accept_irq(void)
 int segacd_z80_init(SegaCDZ80 *s,SegaCDCoordinator *c,const SegaCDZ80Bus *b,
                    void *user,void (*step)(void))
 {
-    if(!s||!c||!b||!b->read||!b->write||!b->bank||!step||active)return 0;
+    if(!s||!c||!b||!b->read||!b->write||!b->bank||(!step&&GENESIS_QA_STOP)||active)return 0;
     memset(s,0,sizeof *s);s->coordinator=c;s->bus=*b;s->user=user;s->step=step;
     s->state.a=0xff;s->state.f=0xff;s->state.sp=0xffff;
     segacd_z80_reset(s);return 1;
@@ -144,18 +181,22 @@ SegaCDZ80Result segacd_z80_run_until(SegaCDZ80 *s,uint64_t deadline,
     if(!s)return SEGACD_Z80_BAD_MODULE;
     if(active)return SEGACD_Z80_REENTERED;
     if(s->result!=SEGACD_Z80_OK)return s->result;
-    if(!s->step)return s->result=SEGACD_Z80_BAD_MODULE;
+    if(!s->step&&GENESIS_QA_STOP)return s->result=SEGACD_Z80_BAD_MODULE;
     active=s;s->in_step=1;g_z80=s->state;cycle_start=g_z80.cyc;time_start=s->time;
     remainder_start=s->remainder;wait_charge=0;
     wait_ticks_start=s->wait_ticks;interval_mode=keep_running!=NULL;synchronized_valid=0;
     if(!setjmp(fault_escape)) {
       do {
         uint64_t previous=g_z80.cyc;
+        instruction_interpreted=GENESIS_LLE_BUILD;
         if(g_z80.halted){g_z80.cyc+=4;g_z80.r=(uint8_t)((g_z80.r&0x80u)|((g_z80.r+1u)&0x7fu));}
-        else s->step();
+        else if(GENESIS_LLE_BUILD)interpret_instruction();
+        else if(s->step)s->step();
+        else sms_dispatch_miss(g_z80.pc);
         if(g_z80.cyc<=previous)fail(SEGACD_Z80_BAD_MODULE,M68K_STEP_MISS);
         /* Settle the just-completed instruction before sampling /INT. */
         synchronize(0);accept_irq();synchronize(0);++s->retired;
+        if(instruction_interpreted)++s->interpreted_steps;else ++s->native_steps;
         if(!keep_running||segacd_z80_bus_time(s)>=deadline)break;
         /* Preserve the public completed-instruction snapshot. Bus observers
          * during the next operation see exactly the same prefix as step(). */

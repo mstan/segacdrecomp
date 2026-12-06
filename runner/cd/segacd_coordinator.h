@@ -5,6 +5,7 @@
 #include "m68k_step.h"
 #include "catalog_lookup.h"
 #include "catalog_index.h"
+#include "miss_stats.h"
 
 typedef struct SegaCDCoordinator SegaCDCoordinator;
 typedef struct {SegaCDCoordinator *owner;SegaCDCpu cpu;} SegaCDBusBinding;
@@ -43,6 +44,7 @@ struct SegaCDCoordinator {
     size_t module_count[2];
     M68kStepResult (*floor_step)(M68kStepContext *);
     uint64_t native_steps[2],floor_steps[2];
+    SegaCDMissStats misses[2];
     /* Accepted interrupt diagnostics. Count only exceptions actually entered,
      * not merely asserted/requested interrupt levels. */
     uint64_t interrupts[2][8];
@@ -139,8 +141,8 @@ int segacd_coordinator_flow_spans(SegaCDCoordinator *,SegaCDCpu,
  * view, host/device event or caller ceiling. Zero means use the ordinary step.
  * No bus operation, fault/WAIT scope or arbitrary callback is run inside. */
 uint64_t segacd_coordinator_native_region(SegaCDCoordinator *,uint64_t deadline);
-/* Diagnostics may attach the portable execution floor. Native-only consumers
- * leave it NULL: every uncovered operation is a stop, never skipped code. */
+/* The counted portable floor is installed by default. NULL restores it.
+ * The named qa-stop build leaves it absent and rejects an override. */
 int segacd_coordinator_floor(SegaCDCoordinator *,M68kStepResult (*)(M68kStepContext *));
 void segacd_coordinator_main_irq(SegaCDCoordinator *,unsigned level);
 void segacd_coordinator_host_clock(SegaCDCoordinator *,void (*advance)(void *,uint64_t),uint64_t (*next_event)(void *));

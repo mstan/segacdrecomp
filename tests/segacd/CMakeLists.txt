@@ -52,6 +52,27 @@ endif()
 include("${genesis_root}/external/m68k-recomp-core/cmake/M68kRecompCore.cmake")
 m68k_recomp_step_sources(step_runtime_sources)
 m68k_recomp_step_include_dirs(step_runtime_includes)
+m68k_recomp_decode_sources(floor_decode_sources)
+add_library(segacd_execution_floor STATIC "${cd_runner}/m68k_floor.c"
+  ${floor_decode_sources} "${genesis_root}/recompiler/src/rom_parser.c"
+  "${genesis_root}/runner/external/superzazu/z80.c")
+target_include_directories(segacd_execution_floor PUBLIC ${step_runtime_includes}
+  "${genesis_root}/external/m68k-recomp-core/common" "${genesis_root}/recompiler/src" "${cd_runner}")
+target_compile_features(segacd_execution_floor PUBLIC c_std_11)
+if(MSVC)
+  target_compile_options(segacd_execution_floor PRIVATE /W4 /WX)
+  target_compile_definitions(segacd_execution_floor PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(segacd_execution_floor PRIVATE -Wall -Wextra -Werror)
+endif()
+# Every coordinator/adapter consumer links the same correctness floors.
+target_link_libraries(segacd_devices PUBLIC segacd_execution_floor)
+set(cd_execution_profile "$<IF:$<BOOL:$<TARGET_PROPERTY:SEGACD_EXECUTION_PROFILE>>,$<TARGET_PROPERTY:SEGACD_EXECUTION_PROFILE>,${GENESIS_EXECUTION_PROFILE}>")
+set_property(SOURCE "${cd_runner}/segacd_coordinator.c" "${cd_runner}/z80_native.c"
+  APPEND PROPERTY COMPILE_DEFINITIONS
+  "GENESIS_QA_STOP=$<STREQUAL:${cd_execution_profile},qa-stop>"
+  "GENESIS_LLE_BUILD=$<STREQUAL:${cd_execution_profile},lle>")
+
 add_library(segacd_machine STATIC
   "${cd_runner}/machine.c" "${cd_runner}/z80_native.c" "${cd_runner}/segacd_coordinator.c" "${cd_runner}/program_inputs.c"
   "${genesis_root}/runner/video/genesis_bus.c" "${genesis_root}/runner/video/genesis_vdp.c"
@@ -319,7 +340,7 @@ endif()
 # The host generator and its compiled synthetic output validate the new shared
 # step-emission seam. Cross builds still compile the portable device tests;
 # generated execution tests need a runnable host toolchain.
-if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_BUILD_NATIVE_RUNNER))
+if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_BUILD_NATIVE_RUNNER OR SEGACD_BUILD_NATIVE_PROGRAM))
   m68k_recomp_core_sources(step_sources genesis)
   m68k_recomp_core_include_dirs(step_includes genesis)
   if(BUILD_TESTING)
@@ -377,18 +398,6 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
       target_link_libraries(segacd_debug_test PRIVATE ws2_32)
     endif()
     add_test(NAME segacd_debug COMMAND segacd_debug_test)
-  endif()
-  m68k_recomp_decode_sources(floor_decode_sources)
-  add_library(segacd_execution_floor STATIC "${cd_runner}/m68k_floor.c"
-    ${floor_decode_sources} "${genesis_root}/recompiler/src/rom_parser.c")
-  target_include_directories(segacd_execution_floor PUBLIC ${step_runtime_includes}
-    "${genesis_root}/external/m68k-recomp-core/common" "${genesis_root}/recompiler/src" "${cd_runner}")
-  target_compile_features(segacd_execution_floor PUBLIC c_std_11)
-  if(MSVC)
-    target_compile_options(segacd_execution_floor PRIVATE /W4 /WX)
-    target_compile_definitions(segacd_execution_floor PRIVATE _CRT_SECURE_NO_WARNINGS)
-  else()
-    target_compile_options(segacd_execution_floor PRIVATE -Wall -Wextra -Werror)
   endif()
   if(BUILD_TESTING)
     add_executable(segacd_step_emit_test step_emit_test.c ${step_sources}
@@ -546,18 +555,30 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
       target_compile_options(segacd_external_bus_test PRIVATE -Wall -Wextra -Werror)
     endif()
     add_test(NAME segacd_external_bus COMMAND segacd_external_bus_test)
-    add_executable(segacd_z80_native_test z80_native_test.c
-      fixtures/z80_native/proof_ldi_step.c fixtures/z80_native/proof_control_step.c
-      "${cd_runner}/z80_native.c" "${cd_runner}/segacd_coordinator.c" ${step_runtime_sources})
-    target_include_directories(segacd_z80_native_test PRIVATE ${step_runtime_includes}
-      "${genesis_root}/external/z80-recomp-core/include" "${cd_runner}")
-    target_link_libraries(segacd_z80_native_test PRIVATE segacd_devices)
-    if(MSVC)
-      target_compile_options(segacd_z80_native_test PRIVATE /W4 /WX)
-    else()
-      target_compile_options(segacd_z80_native_test PRIVATE -Wall -Wextra -Werror)
+    if(NOT TARGET z80-recomp-core::frontend)
+      add_subdirectory("${genesis_root}/external/z80-recomp-core" "${CMAKE_CURRENT_BINARY_DIR}/fixture-z80-core" EXCLUDE_FROM_ALL)
     endif()
-    add_test(NAME segacd_z80_native COMMAND segacd_z80_native_test)
+    add_executable(segacd_z80_fixture_generate z80_fixture_generate.c)
+    target_compile_features(segacd_z80_fixture_generate PRIVATE c_std_11)
+    target_link_libraries(segacd_z80_fixture_generate PRIVATE z80-recomp-core::frontend)
+    set(z80_fixture_dir "${CMAKE_CURRENT_BINARY_DIR}/fixtures/z80_native")
+    set(z80_fixture_sources "${z80_fixture_dir}/proof_ldi_step.c" "${z80_fixture_dir}/proof_control_step.c")
+    add_custom_command(OUTPUT ${z80_fixture_sources} "${z80_fixture_dir}/proof_ldi_step.h" "${z80_fixture_dir}/proof_control_step.h"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${z80_fixture_dir}"
+      COMMAND segacd_z80_fixture_generate "${z80_fixture_dir}"
+      DEPENDS segacd_z80_fixture_generate VERBATIM)
+    add_executable(segacd_z80_native_qa_stop_test z80_native_test.c ${z80_fixture_sources}
+      "${cd_runner}/z80_native.c" "${cd_runner}/segacd_coordinator.c" ${step_runtime_sources})
+    set_property(TARGET segacd_z80_native_qa_stop_test PROPERTY SEGACD_EXECUTION_PROFILE qa-stop)
+    target_include_directories(segacd_z80_native_qa_stop_test PRIVATE ${step_runtime_includes}
+      "${genesis_root}/external/z80-recomp-core/include" "${genesis_root}/runner" "${cd_runner}" "${z80_fixture_dir}")
+    target_link_libraries(segacd_z80_native_qa_stop_test PRIVATE segacd_devices)
+    if(MSVC)
+      target_compile_options(segacd_z80_native_qa_stop_test PRIVATE /W4 /WX)
+    else()
+      target_compile_options(segacd_z80_native_qa_stop_test PRIVATE -Wall -Wextra -Werror)
+    endif()
+    add_test(NAME segacd_z80_native COMMAND segacd_z80_native_qa_stop_test)
     add_subdirectory("${genesis_root}/external/m68k-recomp-core/tests/step" "core-step")
 
   endif()
@@ -570,11 +591,10 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
   if(BUILD_TESTING AND Python3_Interpreter_FOUND)
     add_test(NAME segacd_probe_pc_roots COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/probe_pc_roots_test.py" "$<TARGET_FILE:segacd_bios_floor_probe>")
-    set_tests_properties(segacd_probe_pc_roots PROPERTIES TIMEOUT 15)
   endif()
 
   # Private generated sound-driver input, deliberately absent from source.
-  # The adapter has no decoder/fallback: a code miss is a terminal stop.
+  # Normal machine adapters use counted fallback; qa-stop retains terminal misses.
   set(SEGACD_BIOS_PROBE_Z80_MODULE_DIR "" CACHE PATH "Private generated sonic_cd_z80_step directory")
   function(segacd_probe_z80 target)
     if(SEGACD_BIOS_PROBE_Z80_MODULE_DIR)
@@ -768,7 +788,7 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
         endif()
       endforeach()
 
-      if(SEGACD_BUILD_NATIVE_RUNNER)
+      if(SEGACD_BUILD_NATIVE_RUNNER OR SEGACD_BUILD_NATIVE_PROGRAM)
         if(NOT SEGACD_BIOS_PROBE_Z80_MODULE_DIR)
           message(FATAL_ERROR "The native runner requires a generated Z80 module")
         endif()
@@ -791,6 +811,14 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
         add_library(segacd_owned_native_program STATIC ${native_catalog_sources})
         target_include_directories(segacd_owned_native_program PRIVATE ${native_includes})
         target_compile_features(segacd_owned_native_program PRIVATE c_std_11)
+        if(SEGACD_BUILD_NATIVE_PROGRAM AND NOT SEGACD_BUILD_NATIVE_RUNNER)
+          # The companion provider links this library through add_title.
+          include("${genesis_root}/cmake/GenesisRecompOptimization.cmake")
+          foreach(native_target segacd_owned_native_program segacd_machine segacd_devices segacd_disc_image)
+            genesisrecomp_native_optimization(${native_target})
+          endforeach()
+          return()
+        endif()
         if(NOT SEGACD_GAME_TARGET OR NOT SEGACD_GAME_SOURCES)
           message(FATAL_ERROR "A native runner requires SEGACD_GAME_TARGET and SEGACD_GAME_SOURCES from its consumer.")
         endif()

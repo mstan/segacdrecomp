@@ -32,6 +32,7 @@ include("${genesis_root}/cmake/GenesisBuildProfile.cmake")
 include("${genesis_root}/cmake/SharedCoreIntegration.cmake")
 
 option(SEGACD_BUILD_TOOLS "Build the host generators and Sega CD diagnostic probes" ON)
+option(SEGACD_BUILD_NATIVE_PROGRAM "Build the qualified native catalog library for the shared app" OFF)
 option(SEGACD_BUILD_NATIVE_RUNNER "Build the consumer's strict native SDL runner" OFF)
 include(CTest)
 # Keep the original output layout when embedded in the game build.

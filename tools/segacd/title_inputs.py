@@ -1,0 +1,102 @@
+"""Sega CD input-generation extension for the common title builder.
+
+This prepares inputs and returns CMake arguments. The common builder owns
+configuration, compilation, resources and packaging of the title itself.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import shutil
+import native_catalog_build
+import owned_native_generate
+import runtime_sources
+from shared_media import disc_image
+
+
+def run(argv):
+    print('+',subprocess.list2cmdline([str(v) for v in argv]),flush=True)
+    subprocess.run([str(v) for v in argv],check=True)
+
+
+def executable(directory,name):
+    suffix='.exe' if os.name=='nt' else ''
+    for relative in (name+suffix,'Release/'+name+suffix,'bin/'+name+suffix):
+        path=directory/relative
+        if path.is_file():return path
+    raise ValueError('Missing generated tool '+name)
+
+
+def prepare(request):
+    engine=Path(__file__).resolve().parents[2]
+    genesis=engine/'external/segagenesisrecomp'
+    title=Path(request['title'])
+    manifest=json.loads((title/'title.json').read_text(encoding='utf-8'))
+    if len(request['roms'])!=1:raise ValueError('This machine provider prepares one disc at a time')
+    bios=Path(request['inputs']['BIOS']).resolve(strict=True)
+    disc=Path(request['roms'][0]).resolve(strict=True)
+    build=Path(request['build_dir']);work=build.parent
+    cmake=request['cmake'];jobs=str(request['jobs'])
+    if disc.suffix.lower()=='.cue':
+        disc=disc_image.prepare_cached(disc,work/'owned-inputs')
+    if disc.suffix.lower()!='.sgcd':raise ValueError('Select an SGCD image or the original CUE/BIN set')
+    recipe_path=(title/manifest['native_recipe']).resolve(strict=True)
+    catalogs=work/'catalogs';tools=work/'tools';z80_build=work/'z80-frontend'
+    if not (catalogs/'generation-provenance.json').is_file():
+        run([cmake,'-S',engine,'-B',tools,'-G','Ninja','-DBUILD_TESTING=OFF',
+            '-DCMAKE_BUILD_TYPE=Release','-DGENESIS_BUILD_PROFILE=quick'])
+        run([cmake,'--build',tools,'--target','segacd_module_recompiler','segacd_bios_floor_probe',
+            'segacd_z80_code_map','--parallel',jobs])
+        frontend=(title/manifest['z80_frontend']).resolve(strict=True)
+        run([cmake,'-S',frontend/'recompiler','-B',z80_build,'-G','Ninja',
+            '-DCMAKE_BUILD_TYPE=Release','-DRECOMP_SHARED_CORE_ROOT='+str(genesis/'external')])
+        run([cmake,'--build',z80_build,'--target','SmsRecomp','--parallel',jobs])
+        run([sys.executable,engine/'tools/segacd/owned_native_generate.py',
+            '--recipe',recipe_path,'--source-root',engine,'--bios',bios,'--disc',disc,
+            '--generator',executable(tools,'segacd_module_recompiler'),
+            '--probe',executable(tools,'segacd_bios_floor_probe'),
+            '--z80-generator',executable(z80_build,'SmsRecomp'),
+            '--z80-decoder',executable(tools,'segacd_z80_code_map'),
+            '--output-dir',catalogs,'--cmake',cmake,'--parallel',jobs,'--resume'])
+    report=json.loads((catalogs/'generation-provenance.json').read_text(encoding='utf-8'))
+    if report['recipe_sha256']!=native_catalog_build.sha256_file(recipe_path):
+        raise ValueError('Retained catalog recipe differs; select its matching catalog workspace')
+    inventory=json.loads((catalogs/'owned-programs/owned-program-manifest.json').read_text(encoding='utf-8'))
+    inventory['_bios_sha256']=report['owned_inputs']['bios_sha256']
+    z80_dir=next(Path(row.split('|')[1]) for row in (catalogs/'base-catalogs.txt').read_text().splitlines()
+                 if row.startswith('Z80|'))
+    z80_header=next(z80_dir.glob('*_step.h'))
+    runtime_sources.write_runtime_sources(catalogs,report['m68k_catalogs'],
+        owned_native_generate.load_recipe(recipe_path)['images'],inventory,disc,
+        {'generated':{'header':{'path':str(z80_header)}}})
+    if manifest.get('blank_backup'):
+        seed=manifest['blank_backup']
+        source=catalogs/'captures'/seed['profile']/seed['relative_file']
+        if not source.resolve().is_relative_to((catalogs/'captures').resolve()) or (
+                source.stat().st_size!=8192 or native_catalog_build.sha256_file(source)!=seed['sha256']):
+            raise ValueError('The empty backup seed is not qualified')
+        shutil.copyfile(source,build/'segacd-empty-backup.brm')
+    if os.name=='nt':sdl=genesis/'runner/external/SDL2/SDL2-2.28.5/cmake'
+    else:sdl=Path(subprocess.check_output(['pkg-config','--variable=libdir','sdl2'],text=True).strip())/'cmake/SDL2'
+    run([sys.executable,engine/'tools/segacd/native_catalog_build.py','--source-root',engine,
+        '--consumer-root',title,'--bios',bios,'--disc',disc,
+        '--catalog-manifest',catalogs/'catalog-manifest.json','--base-catalogs',catalogs/'base-catalogs.txt',
+        '--append-overlays',catalogs/'append-overlays.txt','--build-dir',build,'--sdl2-dir',sdl,
+        '--profile',request['profile'],'--no-canonicalize-catalogs'])
+    program=next(p for p in manifest['programs'] if p['target']==request['programs'][0])
+    return {'cmake_args':['-C'+str(build/'segacd-native-initial-cache.cmake'),
+        '-DGENESIS_BUILD_ROM_'+program['prefix']+'='+str(disc)]}
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--request',required=True,type=Path)
+    parser.add_argument('--result',required=True,type=Path)
+    args=parser.parse_args()
+    result=prepare(json.loads(args.request.read_text(encoding='utf-8')))
+    args.result.write_text(json.dumps(result,indent=2)+'\n',encoding='utf-8')
+
+
+if __name__=='__main__':main()

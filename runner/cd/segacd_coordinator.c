@@ -1,4 +1,6 @@
 #include "segacd_coordinator.h"
+#include "m68k_floor.h"
+#include "execution_profile.h"
 #include <limits.h>
 #include <string.h>
 #ifndef SEGACD_OWNED_CODE_SPANS
@@ -302,11 +304,18 @@ static M68kStepResult execute_cpu(SegaCDCoordinator *c,unsigned which)
     if(cpu->state.fault)return (M68kStepResult)cpu->state.fault;
     if(cpu->state.stopped)return M68K_STEP_STOPPED;
     c->busy[which]=1;
-    M68kStepResult result=segacd_catalog_index_execute_qualified(c->catalog_index[which],&c->catalog_lookup[which],cpu,
+    M68kStepResult result;
+#if GENESIS_LLE_BUILD
+    result=c->floor_step(cpu);
+    if(result==M68K_STEP_OK)++c->floor_steps[which];
+#else
+    result=segacd_catalog_index_execute_qualified(c->catalog_index[which],&c->catalog_lookup[which],cpu,
         c->modules[which],c->module_count[which],c->region_effects[which],c->region_effect_count[which]);
-    if(result==M68K_STEP_MISS && c->floor_step) {
-        result=c->floor_step(cpu);if(result==M68K_STEP_OK)++c->floor_steps[which];
+    if(result==M68K_STEP_MISS) {
+        segacd_miss_record(&c->misses[which],entry_pc);
+        if(c->floor_step){result=c->floor_step(cpu);if(result==M68K_STEP_OK)++c->floor_steps[which];}
     } else if(result==M68K_STEP_OK)++c->native_steps[which];
+#endif
     c->busy[which]=0;
     c->last_cpu=which;
     if(result==M68K_STEP_OK)account(c,which,cpu->state.cycles-before);
@@ -316,6 +325,9 @@ int segacd_coordinator_init(SegaCDCoordinator *c,SegaCD *devices,const M68kStepB
 {
     if(!c || !devices)return 0;
     memset(c,0,sizeof *c);c->devices=devices;c->host_user=user;c->wait_limit=100000;
+#if !GENESIS_QA_STOP
+    c->floor_step=segacd_m68k_floor_step;
+#endif
     if(host)c->host_main=*host;
     c->device_time=c->time[0]=c->time[1]=devices->sub_cycles;
     c->reset_generation=devices->sub_reset_generation;
@@ -386,6 +398,11 @@ int segacd_coordinator_main_data_region(SegaCDCoordinator *c,M68kStepDataResolve
 int segacd_coordinator_floor(SegaCDCoordinator *c,M68kStepResult (*step)(M68kStepContext *))
 {
     if(!c || c->busy[0] || c->busy[1])return 0;
+#if GENESIS_QA_STOP
+    if(step)return 0;
+#else
+    if(!step)step=segacd_m68k_floor_step;
+#endif
     revoke_code_leases(c);c->floor_step=step;return 1;
 }
 int segacd_coordinator_region_effects(SegaCDCoordinator *c,SegaCDCpu cpu,
@@ -604,6 +621,7 @@ static uint64_t register_span_budget(const SegaCDCoordinator *c,unsigned which,i
  * every short interval. Device IRQ levels are stable until publication. */
 static uint64_t run_register_region_validated(SegaCDCoordinator *c,uint64_t deadline,int publish)
 {
+    if(GENESIS_LLE_BUILD)return 0;
     int sub=segacd_sub_runnable(c->devices);
     if(sub&&(!c->sub_initialized||!c->sub_was_running||c->reset_generation!=c->devices->sub_reset_generation))return 0;
     unsigned which=sub&&c->time[1]<c->time[0]?1u:0u;

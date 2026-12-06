@@ -1,6 +1,6 @@
-/* Reusable NTSC Sega CD native machine. Original programs must supply guarded
- * Main/Sub instruction catalogs and an instruction-sized generated Z80 step.
- * This consumer never attaches the diagnostic execution floor. */
+/* Reusable NTSC Sega CD native-first machine. Guarded instruction catalogs
+ * use the counted portable fallback for missing or changed instructions.
+ * Stop-on-miss is the explicit qa-stop build selection only. */
 #ifndef SEGACD_NATIVE_MACHINE_H
 #define SEGACD_NATIVE_MACHINE_H
 #include "z80_native.h"

@@ -5,5 +5,8 @@
 #define SEGACD_STANDALONE_SERVICES_H
 #include "machine.h"
 #include "disc_image.h"
+#include "app_title.h"
+#include "execution_profile.h"
 void segacd_standalone_services_install(SegaCDMachine *, const SegaCDImage *);
+int segacd_standalone_services_stats(SegaCDAppServiceStats *);
 #endif

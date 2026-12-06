@@ -1,8 +1,8 @@
 #include "segacd.h"
 #include "segacd_coordinator.h"
 #include "z80_native.h"
-#include "fixtures/z80_native/proof_ldi_step.h"
-#include "fixtures/z80_native/proof_control_step.h"
+#include "proof_ldi_step.h"
+#include "proof_control_step.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

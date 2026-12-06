@@ -3,7 +3,7 @@
 
 Recipes contain addresses, input identities and deterministic diagnostic probe
 procedures, never copied game instruction bytes. Diagnostic discovery is an
-explicit build step; the generated runner retains strict native execution.
+explicit build step; the player app uses native-first counted fallback.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 try:
-    from . import m68k_catalog, native_catalog_build, z80_native_generate, z80_reachable
+    from . import m68k_catalog, native_catalog_build, z80_native_generate, z80_reachable, runtime_sources
     from .shared_media import sgcd_owned_extract
 except ImportError:
     import m68k_catalog
@@ -28,6 +28,7 @@ except ImportError:
     from shared_media import sgcd_owned_extract
     import z80_native_generate
     import z80_reachable
+    import runtime_sources
 
 
 class RecipeError(ValueError):
@@ -675,6 +676,8 @@ def run(args) -> dict:
                                             args, environment)
         report["z80_bootstrap"] = bootstrap
         report["bundle"] = write_bundle(output, records, z80)
+        runtime_inventory={**inventory,'_bios_sha256':inputs['bios_sha256']}
+        runtime_sources.write_runtime_sources(output,records,recipe['images'],runtime_inventory,disc,z80)
     (output / "generation-provenance.json").write_text(json.dumps(report, indent=2) + "\n")
     return report
 
