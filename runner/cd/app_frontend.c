@@ -6,6 +6,8 @@
 #include "presentation.h"
 #include "backup.h"
 #include "app_import.h"
+#include "preloaded_mods.h"
+#include "app_mods.h"
 #include "segacd_primary_input.h"
 #include <SDL2/SDL.h>
 #include <stdio.h>
@@ -43,6 +45,13 @@ static int verify_disc(const char *path,RecompLauncherCDiscVerify *out)
         out->iso_ok=verify_bios(path,&bios);out->verdict=out->iso_ok?1:3;
         return out->iso_ok;
     }
+    char prepared[4096];const char *extension=strrchr(path,'.');
+    if(extension&&!SDL_strcasecmp(extension,".cue")){
+        if(!segacd_app_import_disc(path,prepared,sizeof prepared,error,sizeof error,NULL,NULL)){
+            fprintf(stderr,"Disc preparation: %s\n",error);out->verdict=3;return 0;
+        }
+        path=prepared;
+    }
     SegaCDImage *image=segacd_image_open_expected(path,NULL,error,sizeof error);
     if(image){out->iso_ok=active->accept_disc(segacd_image_sha256(image));segacd_image_close(image);}
     out->verdict=out->iso_ok?1:3;
@@ -65,6 +74,7 @@ int segacd_app_launch(const SegaCDAppTitle *title,const char *settings_path,
     app_config_set_video_default(title->view_create?"fit":"off");
     app_config_defaults();input_map_init_defaults();app_config_load(settings_path);
     segacd_presentation_import_settings(settings_path);
+    genesis_preloaded_mod_initialize(settings_path,segacd_mod_game_id(title->settings_name));
     char remembered_bios[512]={0},remembered_disc[4096]={0};
     char library[4096];if(!segacd_app_library_directory(library,sizeof library))return -1;
     int b=snprintf(library_bios,sizeof library_bios,"%sbios.cfg",library);
@@ -100,7 +110,7 @@ int segacd_app_launch(const SegaCDAppTitle *title,const char *settings_path,
     game.persist_setup=persist_setup;
     /* system_media_title selects the NAND/system-import dashboard. Disc and
      * BIOS titles use the ordinary image picker and cover-art card instead. */
-    game.setup_wizard_supported=title->requires_disc;
+    game.setup_wizard_supported=0;
     game.prepare_use_selected_rom=1;
     game.prepare_with_progress=title->requires_disc?prepare_media:NULL;
     game.prepare_section_title="Sega CD disc";
@@ -122,6 +132,15 @@ int segacd_app_launch(const SegaCDAppTitle *title,const char *settings_path,
     fprintf(stdout,"Launcher Play result=%d title=%s version=%s\n",result,title->name,title->version);fflush(stdout);
     if(result==1)return 0;
     if(result!=0){fprintf(stderr,"The shared launcher could not start (result=%d)\n",result);return -1;}
+    if(title->requires_disc){const char *extension=strrchr(selected_disc,'.');
+        if(extension&&!SDL_strcasecmp(extension,".cue")){
+            char prepared[4096],error[512];
+            if(!segacd_app_import_disc(selected_disc,prepared,sizeof prepared,error,sizeof error,NULL,NULL)||strlen(prepared)>=disc_capacity){
+                fprintf(stderr,"Disc preparation: %s\n",error);return -1;
+            }
+            snprintf(selected_disc,disc_capacity,"%s",prepared);
+        }
+    }
     const char *picked_bios=title->requires_disc?settings.bios_path:selected_disc;
     if(strlen(picked_bios)>=bios_capacity||persist_setup(NULL,selected_disc,picked_bios)){
         fprintf(stderr,"Cannot remember the selected Sega CD files\n");return -1;

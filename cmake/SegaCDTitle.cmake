@@ -47,7 +47,7 @@ function(genesisrecomp_machine_segacd program input_rom)
     set_property(GLOBAL PROPERTY SEGACD_APP_DEFINITIONS "${defs}")
     set(cd "${SEGACD_APP_SOURCE_ROOT}/runner/cd")
     set(gr "${RECOMP_ROOT}/runner")
-    set(runner "${cd}/app.c" "${cd}/app_frontend.c" "${cd}/app_import.cpp" "${cd}/app_diagnostics.c" "${cd}/presentation.c" "${cd}/presentation_ui.c"
+    set(runner "${cd}/app.c" "${cd}/app_frontend.c" "${cd}/app_import.cpp" "${cd}/app_diagnostics.c" "${cd}/app_mods.cpp" "${cd}/presentation.c" "${cd}/presentation_ui.c"
       "${cd}/bios_services.c" "${cd}/bios_tables.c" "${cd}/backup.c" "${cd}/audio_mix.c" "${cd}/audio_native.c"
       "${gr}/video/genesis_raster_jobs.c" "${gr}/video/genesis_hd_gpu.c"
       "${gr}/audio.c" "${gr}/engine_worker.c" "${gr}/host_stream.c" "${gr}/persist_writer.c" "${gr}/host_atomic_file.c"
@@ -92,6 +92,19 @@ function(genesisrecomp_machine_segacd_target target program)
     target_link_libraries(${target} PRIVATE segacd_owned_native_program segacd_machine segacd_disc_image SDL2::SDL2 recomp-diagnostics-core::core)
     include("${RECOMP_ROOT}/cmake/GenesisRecompOptimization.cmake")
     genesisrecomp_native_optimization(${target})
+    if(NOT TARGET segacd_app_mods_test)
+        add_executable(segacd_app_mods_test EXCLUDE_FROM_ALL
+            "${SEGACD_APP_ENGINE}/tests/segacd/app_mods_test.cpp" "${cd}/app_mods.cpp")
+        target_include_directories(segacd_app_mods_test PRIVATE "${cd}" "${gr}" "${gr}/video"
+            "${gr}/include" "${gr}/external/clownmdemu"
+            "${RECOMP_ROOT}/external/m68k-recomp-core/runtime"
+            "${RECOMP_ROOT}/external/m68k-recomp-core/common"
+            "${RECOMP_ROOT}/external/m68k-recomp-core/profiles/genesis"
+            "${RECOMP_ROOT}/external/z80-recomp-core/include"
+            "${SEGACD_APP_ENGINE}/external/recomp-image-core/include")
+        target_compile_features(segacd_app_mods_test PRIVATE cxx_std_17)
+        target_link_libraries(segacd_app_mods_test PRIVATE recomp-mod-core::core)
+    endif()
     # Each original has its own maps; a disc is never paired with the BIOS map.
     get_property(original GLOBAL PROPERTY SEGACD_RELEASE_INPUT)
     get_property(bios_only GLOBAL PROPERTY SEGACD_RELEASE_BIOS_ONLY)

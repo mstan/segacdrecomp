@@ -104,7 +104,7 @@ extern "C" int segacd_app_import_disc(const char *source,char *out,size_t capaci
                 frozen.clear();args.insert(args.begin(),text(converter));args.insert(args.begin(),"-B");
             }
             int status=run_helper(frozen,args,cache/"import.log");
-            if(status==-2)throw std::runtime_error("CUE conversion needs Python 3. Install Python 3 or choose an SGCD image.");
+            if(status==-2)throw std::runtime_error("The disc converter is missing. Re-extract the complete game package.");
             if(status)throw std::runtime_error("Disc conversion failed. See the disc library import.log.");
             std::ifstream file(result);std::string path;std::getline(file,path);file.close();
             std::filesystem::remove(result);if(path.empty())throw std::runtime_error("The disc converter returned no image.");
