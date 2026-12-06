@@ -10,6 +10,8 @@
 #include "debug.h"
 #include "disc_image.h"
 #include "app_title.h"
+#include "app_mods.h"
+#include "preloaded_mods.h"
 #include "app_launcher.h"
 #include "app_config.h"
 #include "input_map.h"
@@ -224,9 +226,15 @@ int main(int argc,char **argv)
         if(!title->accept_disc(segacd_image_sha256(image))){fprintf(stderr,"Choose the original disc supported by this title.\n");segacd_image_close(image);SDL_Quit();return 2;}
     }
     static const SegaCDNativeProgram reference_program={0};
+    uint8_t mod_bios_hash[32];
+    if(rmod_sha256_bytes(bios,sizeof bios,mod_bios_hash)&&
+       segacd_mod_initialize(segacd_mod_game_id(title->settings_name),mod_bios_hash,image?segacd_image_sha256(image):NULL))
+        genesis_preloaded_mod_bind_image(segacd_mod_identity());
+    else fprintf(stderr,"Mods could not be initialized; the original game will continue.\n");
     if((!GENESIS_LLE_BUILD&&!title->bind_inputs(bios,sizeof bios,image))||
        !segacd_machine_init(&machine,bios,sizeof bios,GENESIS_LLE_BUILD?&reference_program:title->program())){fprintf(stderr,"Program initialization failed\n");segacd_image_close(image);SDL_Quit();return 2;}
     SegaCDBackupResult loaded=segacd_backup_load(backup_path,machine.devices.backup);
+    segacd_mod_bind_machine(&machine);
     if(loaded==SEGACD_BACKUP_NEW&&SEGACD_BLANK_BACKUP_SHA256[0]){
         char seed[4096];char *base=SDL_GetBasePath();
         int n=snprintf(seed,sizeof seed,"%sseed/%s",base?base:"",title->backup_name);SDL_free(base);
@@ -300,9 +308,11 @@ int main(int argc,char **argv)
 #ifndef SEGACD_IMMUTABLE_CODE
 #define SEGACD_IMMUTABLE_CODE 1
 #endif
-    /* Verified media worker, audio queue and read-only presentation/debug
-     * callbacks never mutate the BIOS; debugger commands run between frames. */
-    (void)segacd_machine_immutable_bios(&machine,SEGACD_IMMUTABLE_CODE);
+    /* Capture the final host callbacks, as on an unmodded start. Only the
+     * original BIOS may qualify; a trusted mod's writes never become a new
+     * immutable baseline. The original input buffer remains read-only. */
+    (void)segacd_machine_immutable_bios(&machine,
+        SEGACD_IMMUTABLE_CODE&&!memcmp(machine.devices.bios,bios,sizeof bios));
     int quit=0,paused=0,exit_code=0;
     while(!quit&&(!frame_limit||machine.frames<frame_limit)) {
         if(backup_writer&&!genesis_persist_poll(backup_writer)) {
@@ -481,5 +491,5 @@ int main(int argc,char **argv)
      * not run another guest frame to manufacture future interpolation input.
      * The capture contains the explicitly counted flushed output intervals. */
     printf("Audio intervals delivered=%llu; final lookahead interval ends at stop.\n",(unsigned long long)stats.flushed_frames);
-    segacd_debug_stop(debug);audio_wav_stop();segacd_native_audio_destroy(audio);segacd_machine_close(&machine);segacd_image_close(image);SDL_Quit();return exit_code;
+    segacd_debug_stop(debug);audio_wav_stop();segacd_native_audio_destroy(audio);segacd_mod_shutdown();segacd_machine_close(&machine);segacd_image_close(image);SDL_Quit();return exit_code;
 }

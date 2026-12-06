@@ -1,4 +1,5 @@
 #include "original_inputs.h"
+#include "app_mods.h"
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -13,6 +14,7 @@ struct Inputs {
     size_t bios_size;
     SegaCDImage *archive;
 };
+Inputs mod_inputs{};
 bool load(Inputs& in,const SegaCDOriginalSource& s,Bytes& out,unsigned depth=0)
 {
     if(depth>8||!s.bytes||s.bytes>0x1000000u)return false;
@@ -54,6 +56,14 @@ bool load(Inputs& in,const SegaCDOriginalSource& s,Bytes& out,unsigned depth=0)
     default:return false;
     }
 }
+int mod_image(void *source,uint8_t *out,size_t size)
+{
+    Bytes image;
+    const auto *binding=(const SegaCDOriginalBinding *)source;
+    if(!binding||!load(mod_inputs,*binding->source,image)||image.size()!=size||
+       !segacd_program_image_matches(image.data(),image.size(),binding->image->sha256))return 0;
+    std::memcpy(out,image.data(),size);return 1;
+}
 }
 extern "C" int segacd_program_bind_original(const SegaCDOriginalBinding *bindings,size_t count,
     const uint8_t *bios,size_t bios_size,SegaCDImage *image,void (*z80_step)(void))
@@ -61,6 +71,7 @@ extern "C" int segacd_program_bind_original(const SegaCDOriginalBinding *binding
     if(!bindings||!count||count>4096||!bios)return 0;
     try{
         Inputs in{bios,bios_size,image};
+        mod_inputs=in;
         std::vector<Bytes> bytes(count);size_t unavailable=0;
         /* Qualify the complete selected set before publishing any guards. */
         for(size_t n=0;n<count;++n){const auto& entry=bindings[n];
@@ -75,6 +86,9 @@ extern "C" int segacd_program_bind_original(const SegaCDOriginalBinding *binding
         for(size_t n=0;n<count;++n){const auto& entry=bindings[n];
             if(bytes[n].empty())continue;
             if(!entry.image->bind_image(bytes[n].data(),bytes[n].size()))return 0;
+            if(entry.source->kind!=SEGACD_SOURCE_BIOS)
+                segacd_mod_program(entry.image->name,entry.cpu,entry.module->image_base,
+                    entry.image->size,mod_image,(void *)&entry);
             modules[entry.cpu].push_back(entry.module);
         }
         prepared={modules[0].data(),modules[1].data(),modules[0].size(),modules[1].size(),z80_step};
