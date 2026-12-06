@@ -82,6 +82,19 @@ int main(int argc,char **argv)
     CHECK(segacd_mod_apply("later-batch-with-program-overlay",&later_image_batch,1,nullptr,0,nullptr,nullptr,nullptr,fingerprint));
     CHECK(machine.coordinator.host_advance==observer&&machine.devices.word[24]==value);
     machine.coordinator.cpu[0].state.regs.PC=0;observer(&machine,0);
+    reported.clear();g_ram[10]^=0x0f; /* the program's own data changes while resident */
+    machine.coordinator.cpu[0].state.regs.PC=0xff0002;observer(&machine,0);
+    CHECK(g_ram[4]==disc_value&&reported.empty());
+    std::puts("Re-entry keeps the mod's own applied bytes PASS");
+    uint8_t later_value=disc[6]^0x33;
+    rmod_patch resident={"program.demo",6,&disc[6],&later_value,1};
+    CHECK(segacd_mod_apply("later-program-batch",&resident,1,nullptr,0,nullptr,nullptr,nullptr,fingerprint));
+    CHECK(g_ram[6]==disc[6]);
+    machine.coordinator.cpu[0].state.regs.PC=0;observer(&machine,0);
+    machine.coordinator.cpu[0].state.regs.PC=0xff0002;observer(&machine,0);
+    CHECK(g_ram[6]==later_value&&g_ram[4]==disc_value&&reported.empty());
+    std::puts("Later program batch reaches the resident copy at re-entry PASS");
+    machine.coordinator.cpu[0].state.regs.PC=0;observer(&machine,0);
     std::memcpy(g_ram,disc.data(),disc.size());g_ram[4]^=1;
     reported.clear();machine.coordinator.cpu[0].state.regs.PC=0xff0002;
     observer(&machine,0);

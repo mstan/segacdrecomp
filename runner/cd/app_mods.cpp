@@ -16,7 +16,8 @@ using Bytes=std::vector<uint8_t>;
 struct Program {
     unsigned cpu=0;uint32_t base=0;size_t size=0;
     SegaCDModImageLoader loader=nullptr;void *user=nullptr;
-    Bytes original,patched;uint8_t *live=nullptr;bool inside=false;
+    /* applied: the bytes this session last committed to the loaded copy. */
+    Bytes original,patched,applied;uint8_t *live=nullptr;bool inside=false;
 };
 struct Session {
     std::string game,identity,error,plan;
@@ -100,18 +101,44 @@ uint8_t *loaded(Session& s,Program& p) {
        p.size<=sizeof s.machine->devices.word-(p.base-0x200000))return s.machine->devices.word+p.base-0x200000;
     return nullptr;
 }
+/* Every byte this session changed in the loaded copy is still its applied
+ * value. Bytes the game itself owns elsewhere in the image are not claims. */
+bool holds_applied(const Program& p,const uint8_t *bytes) {
+    if(p.applied.size()!=p.size)return false;
+    for(size_t i=0;i<p.size;++i)if(p.applied[i]!=p.original[i]&&bytes[i]!=p.applied[i])return false;
+    return true;
+}
+/* Move a loaded copy from `base` to the plan's bytes through the ordinary
+ * guarded transaction; `base` supplies every expected byte. */
+int transition(Session& s,const std::string& name,Program& p,uint8_t *bytes,const Bytes& base) {
+    std::string space="program."+name;std::vector<rmod_patch> changes;
+    for(size_t at=0;at<p.size;){if(base[at]==p.patched[at]){++at;continue;}size_t first=at++;
+        while(at<p.size&&base[at]!=p.patched[at])++at;
+        changes.push_back({space.c_str(),first,base.data()+first,p.patched.data()+first,at-first});
+    }
+    p.live=bytes;uint8_t fingerprint[32];int result=changes.empty()?1:apply(s,changes.data(),changes.size(),nullptr,0,fingerprint);p.live=nullptr;
+    if(result==1)p.applied=p.patched;
+    return result;
+}
 void observe(void *user,uint64_t clock) {
     if(!session)return;auto& s=*session;
     if(s.advance)s.advance(user,clock);
     if(s.busy||s.machine->coordinator.busy[0]||s.machine->coordinator.busy[1]||s.machine->z80.in_step)return;
-    for(auto& item:s.programs){auto& p=item.second;if(p.patched.empty()||p.patched==p.original)continue;
+    for(auto& item:s.programs){auto& p=item.second;
+        if(p.patched.empty()||(p.patched==p.original&&(p.applied.empty()||p.applied==p.original)))continue;
         uint32_t pc=s.machine->coordinator.cpu[p.cpu].state.regs.PC;
         bool inside=pc>=p.base&&uint64_t(pc)-p.base<p.size;
         if(inside&&!p.inside){auto *bytes=loaded(s,p);
             if(!bytes)refuse(s,"The loaded program needs an explicit mod load notification.");
-            else if(std::memcmp(bytes,p.original.data(),p.size))
-                refuse(s,"Expected-byte guard failed for the loaded program.");
-            else segacd_mod_program_loaded(item.first.c_str(),bytes,p.size);
+            else if(!std::memcmp(bytes,p.original.data(),p.size))
+                segacd_mod_program_loaded(item.first.c_str(),bytes,p.size);
+            else if(holds_applied(p,bytes)) {
+                /* Re-entry into the copy this session already patched: its
+                 * own bytes are valid. A later batch's changes are applied
+                 * now, guarded by the bytes the previous batch left. */
+                if(p.applied!=p.patched)transition(s,item.first,p,bytes,p.applied);
+            }
+            else refuse(s,"Expected-byte guard failed for the loaded program.");
         }
         p.inside=inside;
     }
@@ -161,13 +188,9 @@ extern "C" int segacd_mod_program_loaded(const char *name,uint8_t *bytes,size_t 
     if(!session||!name||!bytes)return 0;auto& s=*session;auto it=s.programs.find(name);
     if(it==s.programs.end())return 0;auto& p=it->second;
     if(n!=p.size||p.patched.empty())return 0;
-    std::string space="program."+std::string(name);std::vector<rmod_patch> changes;
-    for(size_t at=0;at<n;){if(p.original[at]==p.patched[at]){++at;continue;}size_t first=at++;
-        while(at<n&&p.original[at]!=p.patched[at])++at;
-        changes.push_back({space.c_str(),first,p.original.data()+first,p.patched.data()+first,at-first});
-    }
-    p.live=bytes;uint8_t fingerprint[32];int result=changes.empty()?1:apply(s,changes.data(),changes.size(),nullptr,0,fingerprint);p.live=nullptr;
-    return result;
+    /* A load notification names a fresh original copy. */
+    p.applied.clear();
+    return transition(s,it->first,p,bytes,p.original);
 }
 extern "C" const char *segacd_mod_error(void){return session?session->error.c_str():"Mods are unavailable.";}
 extern "C" void segacd_mod_shutdown(void) {

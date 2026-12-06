@@ -31,8 +31,11 @@ an explicit load boundary. The application's existing host-advance observer
 also recognizes entry into a complete original image at a safe CPU boundary,
 then applies its changed data ranges before the next operation. It checks
 each entry episode once, so a guard refusal leaves the game running and
-reports the refusal on the registered Mods rows. A noncontiguous program view
-reports that an explicit load notification is required.
+reports the refusal on the registered Mods rows. Re-entering a copy this
+session already patched is valid when every byte it changed still holds its
+applied value; changes from a later batch are then applied, guarded by those
+bytes. A noncontiguous program view reports that an explicit load
+notification is required.
 
 Automatic recognition covers contiguous Main work RAM, Main 2-Mbit Word RAM
 and Sub PRG RAM. Banked 1-Mbit program views, relocated/partially initialized
