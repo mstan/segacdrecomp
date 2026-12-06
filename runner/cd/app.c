@@ -14,6 +14,7 @@
 #include "app_config.h"
 #include "input_map.h"
 #include "app_frontend.h"
+#include "execution_profile.h"
 #include "bios_services.h"
 #include "presentation.h"
 
@@ -243,8 +244,9 @@ int main(int argc,char **argv)
     SegaCDImage*image=segacd_image_open_expected(disc_path,disc_identity?expected_disc:NULL,error,sizeof error);
     if(!image){fprintf(stderr,"Disc: %s\n",error);SDL_Quit();return 2;}
     if(!title->accept_disc(segacd_image_sha256(image))){fprintf(stderr,"This build requires the qualified original Sega CD US disc image.\n");segacd_image_close(image);SDL_Quit();return 2;}
-    if(!title->bind_inputs(bios,sizeof bios,getenv("SEGACD_INPUT_CACHE"))||
-       !segacd_machine_init(&machine,bios,sizeof bios,title->program())){fprintf(stderr,"Native program initialization failed\n");segacd_image_close(image);SDL_Quit();return 2;}
+    static const SegaCDNativeProgram reference_program={0};
+    if((!GENESIS_LLE_BUILD&&!title->bind_inputs(bios,sizeof bios,getenv("SEGACD_INPUT_CACHE")))||
+       !segacd_machine_init(&machine,bios,sizeof bios,GENESIS_LLE_BUILD?&reference_program:title->program())){fprintf(stderr,"Program initialization failed\n");segacd_image_close(image);SDL_Quit();return 2;}
     SegaCDBackupResult loaded=segacd_backup_load(backup_path,machine.devices.backup);
     if(loaded==SEGACD_BACKUP_ERROR){fprintf(stderr,"Backup RAM cannot be read as exactly %u bytes; existing file retained\n",SEGACD_BACKUP_BYTES);segacd_machine_close(&machine);segacd_image_close(image);SDL_Quit();return 2;}
     uint8_t persisted[SEGACD_BACKUP_BYTES];memcpy(persisted,machine.devices.backup,sizeof persisted);
@@ -257,9 +259,11 @@ int main(int argc,char **argv)
         segacd_image_set_async_host(image,&host);
         segacd_coordinator_media_cancel(&machine.coordinator,media_cancel);
     }
-    segacd_bios_services_install(&machine.coordinator,bios,sizeof bios);
-    title->install_services(&machine,image);
-    title->qualify_regions(&machine);
+    if(!GENESIS_LLE_BUILD) {
+        segacd_bios_services_install(&machine.coordinator,bios,sizeof bios);
+        if(title->install_services)title->install_services(&machine,image);
+        if(title->qualify_regions)title->qualify_regions(&machine);
+    }
     SegaCDNativeAudio*audio=segacd_native_audio_create(1);
     if(!audio){fprintf(stderr,"Audio initialization failed\n");segacd_machine_close(&machine);segacd_image_close(image);SDL_Quit();return 2;}
     segacd_native_audio_attach_io(audio,&machine.coordinator.io);
@@ -288,7 +292,7 @@ int main(int argc,char **argv)
         if(!presentation){fprintf(stderr,"Window/settings: %s\n",SDL_GetError());if(renderer)SDL_DestroyRenderer(renderer);if(window)SDL_DestroyWindow(window);segacd_debug_stop(debug);audio_wav_stop();segacd_native_audio_destroy(audio);segacd_machine_close(&machine);segacd_image_close(image);SDL_Quit();return 2;}
         for(int i=0;i<SDL_NumJoysticks();++i)if(SDL_IsGameController(i)){pad=SDL_GameControllerOpen(i);break;}
     }
-    if(title->view_create&&(!headless||view_width>320)) {
+    if(!GENESIS_LLE_BUILD&&title->view_create&&(!headless||view_width>320)) {
         widescreen=title->view_create(&machine,title->program());
         if(!widescreen) {
             fprintf(stderr,"Cannot initialize Sega CD widescreen presentation\n");
@@ -373,17 +377,19 @@ int main(int argc,char **argv)
     }
     SegaCDNativeAudioStats stats;segacd_native_audio_get_stats(audio,&stats);
     for(unsigned cpu=0;cpu<2;++cpu) {
-        unsigned missed=machine.coordinator.last_result==M68K_STEP_MISS&&
-            machine.coordinator.last_cpu==cpu;
-        printf("CPU %s native=%llu interpreted=%llu missed=%u lastPC=%06X\n",
+        printf("CPU %s native=%llu interpreted=%llu missed=%llu lastPC=%06X\n",
             cpu?"sub68000":"main68000",
             (unsigned long long)machine.coordinator.native_steps[cpu],
-            (unsigned long long)machine.coordinator.floor_steps[cpu],missed,
+            (unsigned long long)machine.coordinator.floor_steps[cpu],
+            (unsigned long long)machine.coordinator.misses[cpu].total,
             machine.coordinator.cpu[cpu].state.regs.PC);
+        segacd_miss_report(stdout,cpu?"sub68000":"main68000",&machine.coordinator.misses[cpu]);
     }
-    printf("CPU z80 native=%llu interpreted=0 missed=%u lastPC=%04X missPC=%04X\n",
-        (unsigned long long)machine.z80.retired,machine.z80.result==SEGACD_Z80_MISS,
+    printf("CPU z80 native=%llu interpreted=%llu missed=%llu lastPC=%04X missPC=%04X\n",
+        (unsigned long long)machine.z80.native_steps,(unsigned long long)machine.z80.interpreted_steps,
+        (unsigned long long)machine.z80.misses.total,
         machine.z80.state.pc,machine.z80.miss_pc);
+    segacd_miss_report(stdout,"z80",&machine.z80.misses);
     uint64_t bios_completed=0,bios_declined=0;
     segacd_bios_services_stats(&bios_completed,&bios_declined);
     printf("BIOS table services completed=%llu declined=%llu\n",

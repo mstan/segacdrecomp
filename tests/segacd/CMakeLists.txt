@@ -52,6 +52,26 @@ endif()
 include("${genesis_root}/external/m68k-recomp-core/cmake/M68kRecompCore.cmake")
 m68k_recomp_step_sources(step_runtime_sources)
 m68k_recomp_step_include_dirs(step_runtime_includes)
+m68k_recomp_decode_sources(floor_decode_sources)
+add_library(segacd_execution_floor STATIC "${cd_runner}/m68k_floor.c"
+  ${floor_decode_sources} "${genesis_root}/recompiler/src/rom_parser.c"
+  "${genesis_root}/runner/external/superzazu/z80.c")
+target_include_directories(segacd_execution_floor PUBLIC ${step_runtime_includes}
+  "${genesis_root}/external/m68k-recomp-core/common" "${genesis_root}/recompiler/src" "${cd_runner}")
+target_compile_features(segacd_execution_floor PUBLIC c_std_11)
+if(MSVC)
+  target_compile_options(segacd_execution_floor PRIVATE /W4 /WX)
+  target_compile_definitions(segacd_execution_floor PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(segacd_execution_floor PRIVATE -Wall -Wextra -Werror)
+endif()
+# Every coordinator/adapter consumer links the same correctness floors.
+target_link_libraries(segacd_devices PUBLIC segacd_execution_floor)
+set_property(SOURCE "${cd_runner}/segacd_coordinator.c" "${cd_runner}/z80_native.c"
+  APPEND PROPERTY COMPILE_DEFINITIONS
+  "GENESIS_QA_STOP=$<STREQUAL:${GENESIS_EXECUTION_PROFILE},qa-stop>"
+  "GENESIS_LLE_BUILD=$<STREQUAL:${GENESIS_EXECUTION_PROFILE},lle>")
+
 add_library(segacd_machine STATIC
   "${cd_runner}/machine.c" "${cd_runner}/z80_native.c" "${cd_runner}/segacd_coordinator.c" "${cd_runner}/program_inputs.c"
   "${genesis_root}/runner/video/genesis_bus.c" "${genesis_root}/runner/video/genesis_vdp.c"
@@ -377,18 +397,6 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
       target_link_libraries(segacd_debug_test PRIVATE ws2_32)
     endif()
     add_test(NAME segacd_debug COMMAND segacd_debug_test)
-  endif()
-  m68k_recomp_decode_sources(floor_decode_sources)
-  add_library(segacd_execution_floor STATIC "${cd_runner}/m68k_floor.c"
-    ${floor_decode_sources} "${genesis_root}/recompiler/src/rom_parser.c")
-  target_include_directories(segacd_execution_floor PUBLIC ${step_runtime_includes}
-    "${genesis_root}/external/m68k-recomp-core/common" "${genesis_root}/recompiler/src" "${cd_runner}")
-  target_compile_features(segacd_execution_floor PUBLIC c_std_11)
-  if(MSVC)
-    target_compile_options(segacd_execution_floor PRIVATE /W4 /WX)
-    target_compile_definitions(segacd_execution_floor PRIVATE _CRT_SECURE_NO_WARNINGS)
-  else()
-    target_compile_options(segacd_execution_floor PRIVATE -Wall -Wextra -Werror)
   endif()
   if(BUILD_TESTING)
     add_executable(segacd_step_emit_test step_emit_test.c ${step_sources}

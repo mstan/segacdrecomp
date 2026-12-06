@@ -1,6 +1,6 @@
 /* Instruction-sized generated Z80 execution on the Sega CD shared clock.
  * Link instead of runner/z80_recomp.c: both supply the sms_runtime ABI.
- * No decoder/interpreter is linked by this adapter. */
+ * Guard misses use the shared counted interpreter boundary by default. */
 #ifndef SEGACD_Z80_NATIVE_H
 #define SEGACD_Z80_NATIVE_H
 #include "segacd_coordinator.h"
@@ -24,6 +24,8 @@ typedef struct {
 typedef struct {
     Z80State state;
     uint64_t time,remainder,retired,wait_ticks;
+    uint64_t native_steps,interpreted_steps;
+    SegaCDMissStats misses;
     SegaCDZ80Result result;
     M68kStepResult bus_result;
     uint16_t miss_pc;

@@ -264,7 +264,7 @@ static void host_advance(void *u,uint64_t clock)
 int segacd_machine_init(SegaCDMachine *m,const void *bios,size_t bytes,
                         const SegaCDNativeProgram *program)
 {
-    if(!m||!program||!bios||bytes!=SEGACD_BIOS_BYTES||current||!program->z80_step)return 0;
+    if(!m||!program||!bios||bytes!=SEGACD_BIOS_BYTES||current)return 0;
     memset(m,0,sizeof *m);memset(g_rom,0,sizeof g_rom);memset(g_ram,0,sizeof g_ram);
     g_rom_ext=NULL;g_rom_ext_size=0;g_snd_frame=0;g_audio_cycle_counter=g_68k_stamp_rebase=0;
     m->width=320;m->height=224;
