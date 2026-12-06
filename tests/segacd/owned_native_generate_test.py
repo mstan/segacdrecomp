@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "segacd")
 import owned_native_generate as generation
 
 GENERATOR = Path(sys.argv.pop(1)).resolve(strict=True)
+Z80_DECODER = Path(sys.argv.pop(1)).resolve(strict=True) if len(sys.argv) > 1 else None
 
 
 class OwnedGenerationTests(unittest.TestCase):
@@ -35,6 +36,35 @@ class OwnedGenerationTests(unittest.TestCase):
                                            self.root / "valid", GENERATOR, dict(__import__('os').environ))
         self.assertEqual(result["required_entries"], 2)
         self.assertEqual(result["emitted_entries"], 2)
+
+    def test_z80_fixed_reachable_pin_allows_data_changes_and_rejects_code_changes(self):
+        self.assertIsNotNone(Z80_DECODER)
+        profile = self.root / 'live'
+        profile.mkdir()
+        capture = profile / 'ram.bin'
+        image = bytearray(8192)
+        image[:3] = bytes.fromhex('C3 00 10')  # JP 1000
+        image[0x38] = image[0x66] = image[0x1000] = 0xC9  # RET
+        capture.write_bytes(image)
+        pin = {'schema': 'Z80ReachableInstructions1', 'entry_points': [0, 0x38, 0x66],
+               'indirect_targets': {}}
+        pin['sha256'] = generation.z80_reachable.walk(capture, Z80_DECODER, pin)['sha256']
+        source = {'kind': 'probe_capture', 'profile': 'live', 'relative_file': 'ram.bin',
+                  'offset': 0, 'bytes': 8192, 'reachable': pin}
+
+        def build_input():
+            profiles = {'live': {'artifacts': [{'path': 'ram.bin', 'sha256': generation.sha(capture.read_bytes())}]}}
+            return generation.source_image(source, Path('unused'), Path('unused'), self.root,
+                                           {}, self.root, profiles, z80_decoder=Z80_DECODER)
+
+        self.assertEqual(build_input(), bytes(image))
+        image[0x100] = 0xAA  # Outside the graph, even though a native case exists there.
+        capture.write_bytes(image)
+        self.assertEqual(build_input(), bytes(image))
+        image[0x1000] = 0x00  # Reachable RET changed to NOP.
+        capture.write_bytes(image)
+        with self.assertRaisesRegex(generation.RecipeError, 'reachable instruction identity changed'):
+            build_input()
 
     def test_changed_instruction_fails_required_guard_identity(self):
         # Both inputs are supported and compile successfully. Acceptance must

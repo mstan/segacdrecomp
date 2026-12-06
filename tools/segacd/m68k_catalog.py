@@ -231,15 +231,53 @@ def validate_coverage_rows(image: bytes, image_base: int,
 _MODULE_ENTRY = re.compile(r"\{0x([0-9A-Fa-f]+)u,\{([^}]*)\},(\d+),(\d+),")
 
 
+def module_guard_records(module_path: Path) -> dict[int, tuple[tuple[int, ...], int]]:
+    """Recover build-only original words; generated program tables stay zero."""
+    source = module_path.read_text(encoding='utf-8')
+    bound = '_bind_image(' in source
+    code = {}
+    if bound:
+        metadata = re.search(r'M68kStepModule\s+\w+_module=\{"[^"]+",0x([0-9A-Fa-f]+)u,', source)
+        if metadata is None:
+            raise CatalogError('bound module has no image base')
+        base = int(metadata[1], 16)
+        map_path = module_path.with_name(module_path.name.removesuffix('_module.c') + '_code.map')
+        for line in map_path.read_text(encoding='ascii').splitlines():
+            if not line or line.startswith('#'):
+                continue
+            kind, offset, raw = line.split()
+            data = bytes.fromhex(raw)
+            pc = base + int(offset, 16)
+            if kind != 'rom' or pc in code or not data or len(data) % 2:
+                raise CatalogError('invalid/duplicate build-tree instruction map')
+            code[pc] = tuple(int.from_bytes(data[i:i+2], 'big') for i in range(0, len(data), 2))
+    result = {}
+    for match in _MODULE_ENTRY.finditer(source):
+        pc, count, cycles = int(match[1], 16), int(match[3]), int(match[4])
+        literal = tuple(int(word.strip(), 16) for word in match[2].split(',') if word.strip())
+        words = code.get(pc, ()) if bound else literal
+        if pc in result or count != len(words) or (bound and literal != (0,)):
+            raise CatalogError(f'duplicate/malformed instruction guard at {pc:06X}')
+        result[pc] = (words, cycles)
+    if bound and set(code) != set(result):
+        raise CatalogError('instruction-map/module PC sets differ')
+    return result
+
+
 def audit_module(image: bytes, image_base: int, module_path: Path,
                  rows: list[dict[str, str]], prefix: str) -> dict:
     source = module_path.read_text(encoding="utf-8")
+    try:
+        records = module_guard_records(module_path)
+    except (CatalogError, OSError, ValueError) as error:
+        return {'module_guard_rows': 0, 'coverage_rows': len(rows), 'exact_guard_matches': 0,
+                'full_coverage_correspondence': False, 'failures': [{'error': str(error)}]}
     guards: list[int] = []
     mismatches: list[dict] = []
     row_by_pc = {int(row["pc"], 16): row for row in rows}
     for match in _MODULE_ENTRY.finditer(source):
         pc = int(match.group(1), 16)
-        words = [int(token.strip(), 16) for token in match.group(2).split(",") if token.strip()]
+        words = list(records[int(match.group(1), 16)][0])
         count = int(match.group(3))
         cycles = int(match.group(4))
         offset = pc - image_base
@@ -271,9 +309,9 @@ def audit_module(image: bytes, image_base: int, module_path: Path,
     # Covered callbacks and unsupported operations are intentionally absent
     # from the emitted module; the former must be supplied by the caller.
     metadata_pattern = re.compile(
-        r"const\s+M68kStepModule\s+" + re.escape(prefix) +
+        r"(?:const\s+)?M68kStepModule\s+" + re.escape(prefix) +
         r"_module\s*=\s*\{\s*\"" + re.escape(prefix) +
-        r"\"\s*,\s*0x([0-9A-Fa-f]+)u\s*,\s*(\d+)u\s*,\s*0x([0-9A-Fa-f]+)u\s*,\s*(entries\s*,\s*sizeof\s+entries\s*/\s*sizeof\s*\*\s*entries|NULL\s*,\s*0)\s*\};")
+        r"\"\s*,\s*0x([0-9A-Fa-f]+)u\s*,\s*(\d+)u\s*,\s*0x([0-9A-Fa-f]+)u\s*,\s*(entries\s*,\s*sizeof\s+entries\s*/\s*sizeof\s*\*\s*entries|NULL\s*,\s*\d+)\s*\};")
     metadata = metadata_pattern.search(source)
     expected_module_pcs = {pc for pc, row in row_by_pc.items()
                            if row.get("kind") not in ("covered", "unsupported")}
@@ -284,9 +322,13 @@ def audit_module(image: bytes, image_base: int, module_path: Path,
         declared_size = int(metadata.group(2), 10)
         declared_crc = int(metadata.group(3), 16)
         expected_crc = zlib.crc32(image) & 0xFFFFFFFF
-        expected_entries = "entries" if expected_module_pcs else "NULL"
+        expected_entries = (f'NULL,{len(expected_module_pcs)}' if '_bind_image(' in source
+                            else 'entries' if expected_module_pcs else 'NULL')
+        actual_entries = re.sub(r'\s+', '', metadata.group(4))
+        entries_match = (actual_entries == expected_entries if '_bind_image(' in source
+                         else actual_entries.startswith(expected_entries))
         if (declared_base != image_base or declared_size != len(image) or
-                declared_crc != expected_crc or metadata.group(4).lstrip().startswith(expected_entries) is False):
+                declared_crc != expected_crc or not entries_match):
             mismatches.append({"error": "module descriptor metadata disagrees with image or coverage",
                                "module_base": f"0x{declared_base:06X}",
                                "expected_base": f"0x{image_base:06X}",

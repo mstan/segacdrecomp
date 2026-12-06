@@ -20,6 +20,8 @@ static void initialize(const char*main_path,const char*sub_path)
     load(bios+0x1000,main_path,dual_main_module.image_size);CHECK(segacd_init(&cd,bios,sizeof bios));
     put32(cd.prg,0x7FF00);put32(cd.prg+4,0x100);put32(cd.prg+27*4,0x120);
     load(cd.prg+dual_sub_module.image_base,sub_path,dual_sub_module.image_size);
+    CHECK(dual_main_bind_image(bios+dual_main_module.image_base,dual_main_module.image_size));
+    CHECK(dual_sub_bind_image(cd.prg+dual_sub_module.image_base,dual_sub_module.image_size));
     M68kStepBus host={read8,read16,write8,write16,read16,0,0,0};CHECK(segacd_coordinator_init(&c,&cd,&host,NULL));
     static const M68kStepModule *const main_modules[]={&dual_main_module},*const sub_modules[]={&dual_sub_module};
     CHECK(segacd_coordinator_modules(&c,SEGACD_MAIN,main_modules,1));CHECK(segacd_coordinator_modules(&c,SEGACD_SUB,sub_modules,1));

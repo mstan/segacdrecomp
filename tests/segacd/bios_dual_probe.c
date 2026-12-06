@@ -22,6 +22,9 @@
 #include "genesis_dac.h"
 #include "disc_image.h"
 #include "m68k_floor.h"
+#ifdef SEGACD_NATIVE_INPUT_BINDINGS
+#include "segacd_native_bindings.h"
+#endif
 #ifdef SEGACD_BIOS_PROBE_NATIVE_Z80
 #include "z80_native.h"
 #include "sonic_cd_z80_step.h"
@@ -705,6 +708,11 @@ int main(int argc,char**argv)
         segacd_coordinator_media(&coordinator,media_read,image,capture_audio?cdda_capture:NULL,NULL);
     }
 #ifndef SEGACD_BIOS_PROBE_NO_CATALOGS
+#ifdef SEGACD_NATIVE_INPUT_BINDINGS
+    if(!segacd_program_bind_inputs(segacd_program_bindings,
+        sizeof segacd_program_bindings/sizeof *segacd_program_bindings,
+        g_rom,SEGACD_BIOS_BYTES,getenv("SEGACD_INPUT_CACHE")))return 2;
+#endif
     const M68kStepModule*main_modules[]={&segacd_bios_module,&segacd_main_ram_module
 #ifdef SEGACD_BIOS_PROBE_BOOT_MAIN
         ,&segacd_boot_main_module

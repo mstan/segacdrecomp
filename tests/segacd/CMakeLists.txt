@@ -17,6 +17,7 @@ set_target_properties(segacd_devices PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(segacd_devices PUBLIC "${cd_runner}")
 target_include_directories(segacd_devices PUBLIC "${_segacd_image_root}/include")
 target_compile_features(segacd_devices PUBLIC c_std_11)
+target_link_libraries(segacd_devices PUBLIC recomp-mod-core::hash)
 if(MSVC)
   target_compile_options(segacd_devices PRIVATE /W4 /WX)
 else()
@@ -52,7 +53,7 @@ include("${genesis_root}/external/m68k-recomp-core/cmake/M68kRecompCore.cmake")
 m68k_recomp_step_sources(step_runtime_sources)
 m68k_recomp_step_include_dirs(step_runtime_includes)
 add_library(segacd_machine STATIC
-  "${cd_runner}/machine.c" "${cd_runner}/z80_native.c" "${cd_runner}/segacd_coordinator.c"
+  "${cd_runner}/machine.c" "${cd_runner}/z80_native.c" "${cd_runner}/segacd_coordinator.c" "${cd_runner}/program_inputs.c"
   "${genesis_root}/runner/video/genesis_bus.c" "${genesis_root}/runner/video/genesis_vdp.c"
   ${step_runtime_sources})
 add_library(segacd::machine ALIAS segacd_machine)
@@ -455,6 +456,12 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
     "${genesis_root}/recompiler/src/game_config.c" "${genesis_root}/recompiler/src/toml.c")
   target_include_directories(segacd_module_recompiler PRIVATE ${step_includes} "${genesis_root}/recompiler/src")
   target_compile_features(segacd_module_recompiler PRIVATE c_std_11)
+  if(NOT TARGET z80_recomp_frontend)
+    add_subdirectory("${genesis_root}/external/z80-recomp-core" "${CMAKE_CURRENT_BINARY_DIR}/z80-frontend" EXCLUDE_FROM_ALL)
+  endif()
+  add_executable(segacd_z80_code_map "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/segacd/z80_code_map.c")
+  target_link_libraries(segacd_z80_code_map PRIVATE z80-recomp-core::frontend)
+  target_compile_features(segacd_z80_code_map PRIVATE c_std_11)
   add_executable(segacd_span_recompiler "${genesis_root}/recompiler/src/main_spans.c"
     ${step_sources} "${genesis_root}/recompiler/src/rom_parser.c"
     "${genesis_root}/recompiler/src/game_config.c" "${genesis_root}/recompiler/src/toml.c")
@@ -469,7 +476,7 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
           "${CMAKE_COMMAND}" "${CMAKE_GENERATOR}")
       add_test(NAME segacd_owned_native_generation
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/owned_native_generate_test.py"
-          "$<TARGET_FILE:segacd_module_recompiler>")
+          "$<TARGET_FILE:segacd_module_recompiler>" "$<TARGET_FILE:segacd_z80_code_map>")
       add_test(NAME segacd_entry_file
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/entry_file_test.py"
           "$<TARGET_FILE:segacd_module_recompiler>")
@@ -698,11 +705,12 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
             endforeach()
           endif()
           string(APPEND ${extra_declarations_var}
-            "extern const M68kStepModule ${extra_module};\n")
+            "extern M68kStepModule ${extra_module};\n")
           string(APPEND ${extra_entries_var} ", &${extra_module}")
         endforeach()
       endforeach()
       set(extra_registry_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
+      get_filename_component(native_input_bundle "${SEGACD_BIOS_PROBE_MODULE_DIR}/../../.." ABSOLUTE)
       file(MAKE_DIRECTORY "${extra_registry_dir}")
       set(extra_registry_header "${extra_registry_dir}/segacd_bios_extra_modules.h")
       configure_file(bios_extra_modules.h.in "${extra_registry_header}" @ONLY)
@@ -716,6 +724,11 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
         ${step_runtime_includes} "${cd_runner}" "${genesis_root}/runner/video")
       target_compile_features(segacd_bios_dual_probe PRIVATE c_std_11)
       target_link_libraries(segacd_bios_dual_probe PRIVATE segacd_devices segacd_disc_image segacd_execution_floor)
+      if(EXISTS "${native_input_bundle}/segacd_native_bindings.h")
+        target_sources(segacd_bios_dual_probe PRIVATE "${cd_runner}/program_inputs.c")
+        target_include_directories(segacd_bios_dual_probe PRIVATE "${native_input_bundle}")
+        target_compile_definitions(segacd_bios_dual_probe PRIVATE SEGACD_NATIVE_INPUT_BINDINGS=1)
+      endif()
       segacd_probe_z80(segacd_bios_dual_probe)
       set(SEGACD_BIOS_PROBE_SUB_PATCH_MODULE_DIR "" CACHE PATH "Private SUB runtime-written handler module directory")
       if(SEGACD_BIOS_PROBE_SUB_PATCH_MODULE_DIR)
@@ -766,8 +779,11 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
         else()
           find_package(SDL2 REQUIRED)
         endif()
+        # Reuse the Genesis MinGW import libraries and runtime staging policy.
+        set(GENESIS_RUNNER_ENGINE_ROOT "${genesis_root}")
+        include("${genesis_root}/cmake/GenesisRecompWindows.cmake")
         get_target_property(native_catalog_sources segacd_bios_dual_probe SOURCES)
-        list(FILTER native_catalog_sources EXCLUDE REGEX "(bios_dual_probe|bios_services|bios_tables|segacd_coordinator|genesis_bus|genesis_vdp|z80_native|m68k_step)\\.c$")
+        list(FILTER native_catalog_sources EXCLUDE REGEX "(bios_dual_probe|bios_services|bios_tables|program_inputs|segacd_coordinator|genesis_bus|genesis_vdp|z80_native|m68k_step)\\.c$")
         get_target_property(native_includes segacd_bios_dual_probe INCLUDE_DIRECTORIES)
         get_target_property(native_definitions segacd_bios_dual_probe COMPILE_DEFINITIONS)
         add_library(segacd_owned_native_program STATIC ${native_catalog_sources})
@@ -787,7 +803,7 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
         include("${cd_runner}/recomp_ui.cmake")
         segacd_target_recomp_ui(${SEGACD_GAME_TARGET})
         target_include_directories(${SEGACD_GAME_TARGET} PRIVATE ${native_includes} "${genesis_root}/runner" "${genesis_root}/runner/include"
-          "${genesis_root}/runner/external/ymfm/src" "${genesis_root}/runner/video" "${cd_runner}")
+          "${genesis_root}/runner/external/ymfm/src" "${genesis_root}/runner/video" "${cd_runner}" "${native_input_bundle}")
         foreach(sdl_include IN LISTS SDL2_INCLUDE_DIRS)
           get_filename_component(sdl_name "${sdl_include}" NAME)
           if(sdl_name STREQUAL "SDL2")
@@ -830,6 +846,7 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
           set_target_properties(${SEGACD_GAME_TARGET} PROPERTIES WIN32_EXECUTABLE TRUE)
           add_custom_command(TARGET ${SEGACD_GAME_TARGET} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "$<TARGET_FILE:SDL2::SDL2>" "$<TARGET_FILE_DIR:${SEGACD_GAME_TARGET}>" VERBATIM)
+          genesisrecomp_windows_runtime(${SEGACD_GAME_TARGET})
         endif()
       endif()
     endif()
