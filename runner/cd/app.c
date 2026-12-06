@@ -13,7 +13,12 @@
 #include "app_launcher.h"
 #include "app_config.h"
 #include "input_map.h"
+#include "gamepad.h"
 #include "app_frontend.h"
+#include "app_diagnostics.h"
+#include "app_import.h"
+#include "segacd_primary_input.h"
+#include "program_inputs.h"
 #include "execution_profile.h"
 #include "bios_services.h"
 #include "presentation.h"
@@ -88,37 +93,6 @@ static int media_worker_start(void*w,void(*task)(void*),void*user)
 {return genesis_worker_try_start((GenesisWorker*)w,task,user);}
 static int media_worker_busy(void*w){return genesis_worker_busy((GenesisWorker*)w);}
 static void media_worker_destroy(void*w){genesis_worker_destroy((GenesisWorker*)w);}
-static uint16_t keyboard_pad(void)
-{
-    const Uint8*k=SDL_GetKeyboardState(NULL);uint16_t mask=0;
-    if(k[SDL_SCANCODE_UP])mask|=GPAD_UP;
-    if(k[SDL_SCANCODE_DOWN])mask|=GPAD_DOWN;
-    if(k[SDL_SCANCODE_LEFT])mask|=GPAD_LEFT;
-    if(k[SDL_SCANCODE_RIGHT])mask|=GPAD_RIGHT;
-    if(k[SDL_SCANCODE_Z])mask|=GPAD_A;
-    if(k[SDL_SCANCODE_X])mask|=GPAD_B;
-    if(k[SDL_SCANCODE_C])mask|=GPAD_C;
-    if(k[SDL_SCANCODE_RETURN])mask|=GPAD_START;
-    return mask;
-}
-static uint16_t controller_pad(SDL_GameController *pad)
-{
-    if(!pad)return 0;
-    uint16_t mask=0;
-ri_device snapshot={0};
-#define BUTTON(sdl,gen) do { if(SDL_GameControllerGetButton(pad,sdl))snapshot.buttons|=1u<<(sdl); if(ri_binding_held(&snapshot,RI_BUTTON(sdl),16000))mask|=gen; } while(0)
-    BUTTON(SDL_CONTROLLER_BUTTON_DPAD_UP,GPAD_UP);BUTTON(SDL_CONTROLLER_BUTTON_DPAD_DOWN,GPAD_DOWN);
-    BUTTON(SDL_CONTROLLER_BUTTON_DPAD_LEFT,GPAD_LEFT);BUTTON(SDL_CONTROLLER_BUTTON_DPAD_RIGHT,GPAD_RIGHT);
-    BUTTON(SDL_CONTROLLER_BUTTON_X,GPAD_A);BUTTON(SDL_CONTROLLER_BUTTON_A,GPAD_B);
-    BUTTON(SDL_CONTROLLER_BUTTON_B,GPAD_C);BUTTON(SDL_CONTROLLER_BUTTON_START,GPAD_START);
-#undef BUTTON
-    Sint16 x=SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_LEFTX),y=SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_LEFTY);
-    if(x<-16000)mask|=GPAD_LEFT;
-    if(x>16000)mask|=GPAD_RIGHT;
-    if(y<-16000)mask|=GPAD_UP;
-    if(y>16000)mask|=GPAD_DOWN;
-    return mask;
-}
 static int dump_file(const char *directory,const char *name,const void *data,size_t bytes)
 {
     char path[4096];int n=snprintf(path,sizeof path,"%s/%s",directory,name);
@@ -214,21 +188,11 @@ int main(int argc,char **argv)
     if(SDL_Init(SDL_INIT_AUDIO|SDL_INIT_TIMER|SDL_INIT_VIDEO|SDL_INIT_GAMECONTROLLER)){fprintf(stderr,"SDL: %s\n",SDL_GetError());return 2;}
     char default_backup[4096],default_settings[4096];
     if(!backup_path) {
-        /* Portable saves stay beside the executable. In particular, an
-         * explicit --backup must never create an unused AppData directory. */
-        char *base=SDL_GetBasePath();
-        if(!base){SDL_Quit();return 2;}
-        int n=snprintf(default_backup,sizeof default_backup,"%s%s",base,title->backup_name);
-        SDL_free(base);
-        if(n<0||(size_t)n>=sizeof default_backup){SDL_Quit();return 2;}
+        if(!segacd_app_profile_path(title->backup_name,default_backup,sizeof default_backup)){SDL_Quit();return 2;}
         backup_path=default_backup;
     }
     if(!settings_path) {
-        char *base=SDL_GetBasePath();
-        if(!base){SDL_Quit();return 2;}
-        int n=snprintf(default_settings,sizeof default_settings,"%s%s",base,title->settings_name);
-        SDL_free(base);
-        if(n<0||(size_t)n>=sizeof default_settings){SDL_Quit();return 2;}
+        if(!segacd_app_profile_path(title->settings_name,default_settings,sizeof default_settings)){SDL_Quit();return 2;}
         settings_path=default_settings;
     }
     char selected_disc[4096]={0}, selected_bios[512]={0};
@@ -240,20 +204,33 @@ int main(int argc,char **argv)
     bios_path=selected_bios;disc_path=selected_disc;
     static uint8_t bios[SEGACD_BIOS_BYTES];char error[512];
     if(!read_bios(bios_path,bios)){fprintf(stderr,"BIOS must be exactly %u readable bytes\n",SEGACD_BIOS_BYTES);SDL_Quit();return 2;}
-    if(!title->accept_bios(bios,sizeof bios)){fprintf(stderr,"This build requires the qualified US Model 1 v1.10 BIOS (CRC32 C6D10268).\n");SDL_Quit();return 2;}
-    SegaCDImage*image=segacd_image_open_expected(disc_path,disc_identity?expected_disc:NULL,error,sizeof error);
-    if(!image){fprintf(stderr,"Disc: %s\n",error);SDL_Quit();return 2;}
-    if(!title->accept_disc(segacd_image_sha256(image))){fprintf(stderr,"This build requires the qualified original Sega CD US disc image.\n");segacd_image_close(image);SDL_Quit();return 2;}
+    if(!title->accept_bios(bios,sizeof bios)){fprintf(stderr,"Choose an original BIOS supported by this title.\n");SDL_Quit();return 2;}
+    SegaCDImage*image=NULL;
+    if(title->requires_disc){
+        image=segacd_image_open_expected(disc_path,disc_identity?expected_disc:NULL,error,sizeof error);
+        if(!image){fprintf(stderr,"Disc: %s\n",error);SDL_Quit();return 2;}
+        if(!title->accept_disc(segacd_image_sha256(image))){fprintf(stderr,"Choose the original disc supported by this title.\n");segacd_image_close(image);SDL_Quit();return 2;}
+    }
     static const SegaCDNativeProgram reference_program={0};
-    if((!GENESIS_LLE_BUILD&&!title->bind_inputs(bios,sizeof bios,getenv("SEGACD_INPUT_CACHE")))||
+    if((!GENESIS_LLE_BUILD&&!title->bind_inputs(bios,sizeof bios,image))||
        !segacd_machine_init(&machine,bios,sizeof bios,GENESIS_LLE_BUILD?&reference_program:title->program())){fprintf(stderr,"Program initialization failed\n");segacd_image_close(image);SDL_Quit();return 2;}
     SegaCDBackupResult loaded=segacd_backup_load(backup_path,machine.devices.backup);
+    if(loaded==SEGACD_BACKUP_NEW&&SEGACD_BLANK_BACKUP_SHA256[0]){
+        char seed[4096];char *base=SDL_GetBasePath();
+        int n=snprintf(seed,sizeof seed,"%sseed/%s",base?base:"",title->backup_name);SDL_free(base);
+        if(n<0||(size_t)n>=sizeof seed||segacd_backup_load(seed,machine.devices.backup)!=SEGACD_BACKUP_OK||
+           !segacd_program_image_matches(machine.devices.backup,SEGACD_BACKUP_BYTES,SEGACD_BLANK_BACKUP_SHA256)){
+            fprintf(stderr,"The empty backup seed is missing or changed\n");loaded=SEGACD_BACKUP_ERROR;
+        }else loaded=segacd_backup_store(backup_path,machine.devices.backup);
+    }
     if(loaded==SEGACD_BACKUP_ERROR){fprintf(stderr,"Backup RAM cannot be read as exactly %u bytes; existing file retained\n",SEGACD_BACKUP_BYTES);segacd_machine_close(&machine);segacd_image_close(image);SDL_Quit();return 2;}
     uint8_t persisted[SEGACD_BACKUP_BYTES];memcpy(persisted,machine.devices.backup,sizeof persisted);
-    if(!segacd_cdd_mount(&machine.devices.drive,segacd_image_toc(image))){segacd_machine_close(&machine);segacd_image_close(image);SDL_Quit();return 2;}
-    segacd_coordinator_media(&machine.coordinator,media_read,image,NULL,NULL);
+    if(image){
+        if(!segacd_cdd_mount(&machine.devices.drive,segacd_image_toc(image))){segacd_machine_close(&machine);segacd_image_close(image);SDL_Quit();return 2;}
+        segacd_coordinator_media(&machine.coordinator,media_read,image,NULL,NULL);
+    }
     const char *prefetch=getenv("GENESIS_CD_MEDIA_PREFETCH");
-    if(!prefetch||strcmp(prefetch,"0")) {
+    if(image&&(!prefetch||strcmp(prefetch,"0"))) {
         const SegaCDImageAsyncHost host={media_worker_create,media_worker_start,
                                        media_worker_busy,media_worker_destroy};
         segacd_image_set_async_host(image,&host);
@@ -277,7 +254,7 @@ int main(int argc,char **argv)
         segacd_debug_pause(debug,start_paused);
         printf("QA control listening on 127.0.0.1:%u\n",segacd_debug_port(debug));fflush(stdout);
     }
-    SDL_Window*window=NULL;SDL_Renderer*renderer=NULL;SDL_GameController*pad=NULL;
+    SDL_Window*window=NULL;SDL_Renderer*renderer=NULL;
     SegaCDPresentation *presentation=NULL;
     if(!headless) {
         Uint32 window_flags=SDL_WINDOW_RESIZABLE|SDL_WINDOW_ALLOW_HIGHDPI;
@@ -290,13 +267,13 @@ int main(int argc,char **argv)
         if(window&&!renderer)renderer=SDL_CreateRenderer(window,-1,SDL_RENDERER_SOFTWARE);
         if(renderer)presentation=segacd_presentation_create(window,renderer,settings_path,mute);
         if(!presentation){fprintf(stderr,"Window/settings: %s\n",SDL_GetError());if(renderer)SDL_DestroyRenderer(renderer);if(window)SDL_DestroyWindow(window);segacd_debug_stop(debug);audio_wav_stop();segacd_native_audio_destroy(audio);segacd_machine_close(&machine);segacd_image_close(image);SDL_Quit();return 2;}
-        for(int i=0;i<SDL_NumJoysticks();++i)if(SDL_IsGameController(i)){pad=SDL_GameControllerOpen(i);break;}
+        gamepad_init_assigned_players(1);
     }
     if(!GENESIS_LLE_BUILD&&title->view_create&&(!headless||view_width>320)) {
         widescreen=title->view_create(&machine,title->program());
         if(!widescreen) {
             fprintf(stderr,"Cannot initialize Sega CD widescreen presentation\n");
-            if(pad)SDL_GameControllerClose(pad);
+            gamepad_shutdown();
             segacd_presentation_destroy(presentation);
             if(renderer)SDL_DestroyRenderer(renderer);if(window)SDL_DestroyWindow(window);
             segacd_debug_stop(debug);audio_wav_stop();segacd_native_audio_destroy(audio);
@@ -305,6 +282,7 @@ int main(int argc,char **argv)
     }
     GenesisPersistWriter *backup_writer=genesis_persist_create(backup_path,persisted,
         sizeof persisted,segacd_atomic_file_store);
+    segacd_app_record_start(title,bios,image?segacd_image_sha256(image):NULL,persisted,settings_path);
 #ifndef SEGACD_IMMUTABLE_CODE
 #define SEGACD_IMMUTABLE_CODE 1
 #endif
@@ -319,8 +297,7 @@ int main(int argc,char **argv)
         SDL_Event event;
         while(SDL_PollEvent(&event)) {
             if(event.type==SDL_QUIT)quit=1;
-            else if(event.type==SDL_CONTROLLERDEVICEADDED&&!pad)pad=SDL_GameControllerOpen(event.cdevice.which);
-            else if(event.type==SDL_CONTROLLERDEVICEREMOVED&&pad&&SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad))==event.cdevice.which){SDL_GameControllerClose(pad);pad=NULL;}
+            gamepad_handle_event(&event);
             if(segacd_presentation_handle_event(presentation,&event))continue;
             if(event.type==SDL_KEYDOWN&&!event.key.repeat&&event.key.keysym.scancode==SDL_SCANCODE_P){if(debug)segacd_debug_pause(debug,!segacd_debug_is_paused(debug));else paused=!paused;}
         }
@@ -337,8 +314,12 @@ int main(int argc,char **argv)
                 fprintf(stderr,"Cannot configure Sega CD widescreen presentation\n");exit_code=2;break;
             }
             int block_input=headless||scripted_input_only||segacd_presentation_blocks_game_input(presentation);
-            segacd_machine_pad(&machine,0,scripted_pad(machine.frames)|segacd_debug_pad(debug,0)|(block_input?0:keyboard_pad()|controller_pad(pad)));
-            segacd_machine_pad(&machine,1,segacd_debug_pad(debug,1));
+            input_set_gameplay_blocked(block_input);
+            uint16_t player1=scripted_pad(machine.frames)|segacd_debug_pad(debug,0)|input_current_mask(0);
+            uint16_t player2=segacd_debug_pad(debug,1);
+            segacd_app_record_frame(machine.frames,player1,player2);
+            segacd_machine_pad(&machine,0,player1);
+            segacd_machine_pad(&machine,1,player2);
             M68kStepResult result=segacd_machine_run_frame(&machine);
             if(result!=M68K_STEP_OK){fprintf(stderr,"Native execution stopped result=%u cpu=%u main=%06X sub=%06X Z80=%04X miss=%04X at Subclock=%llu\n",result,machine.coordinator.last_cpu,machine.coordinator.cpu[0].state.regs.PC,machine.coordinator.cpu[1].state.regs.PC,machine.z80.state.pc,machine.z80.miss_pc,(unsigned long long)machine.coordinator.device_time);exit_code=3;break;}
             SegaCDNativeAudioResult ar=segacd_native_audio_finish_frame(audio,machine.frames*896040u,(uint32_t)machine.frames,!headless);
@@ -452,7 +433,8 @@ int main(int argc,char **argv)
         (unsigned long long)stats.event_overflows,(unsigned long long)stats.backwards_writes,
         (unsigned long long)stats.rendered_fm_frames,(unsigned long long)stats.rendered_psg_frames);
     if(window&&exit_code&&!getenv("LNG_TEST_HIDDEN"))SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,title->name,"The game stopped. See the execution log for details.",window);
-    if(pad)SDL_GameControllerClose(pad);
+    segacd_app_record_stop();
+    gamepad_shutdown();
     if(widescreen) {
         uint64_t expanded=0,original=0,rejected=0;
         title->view_stats(widescreen,&expanded,&original,&rejected);

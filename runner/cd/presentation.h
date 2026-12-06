@@ -6,6 +6,8 @@
 #include <SDL2/SDL.h>
 
 typedef struct SegaCDPresentation SegaCDPresentation;
+/* Import the previous sectionless settings once, before the common launcher. */
+void segacd_presentation_import_settings(const char *settings_path);
 unsigned segacd_presentation_startup_scale(const char *settings_path);
 /* Explicit provenance: pixels still belong to the native VDP renderer. */
 void segacd_presentation_native_jobs(SegaCDPresentation *presentation, int eligible);

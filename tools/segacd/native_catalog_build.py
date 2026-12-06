@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate an owned-input native catalog bundle and build SonicCD from source.
+"""Validate an owned-input native catalog bundle and build a title from source.
 
 Catalog generation and BIOS/disc probing are separate steps. This tool consumes
 an already-generated, hash-manifested catalog bundle; it never imports archives
@@ -209,9 +209,10 @@ def _cmake_quote(value: str) -> str:
 
 
 def write_initial_cache(cache_path: Path, catalogs: list[tuple[str, Path, str]], sdl2_dir: Path,
-                        compact_dir: Path | None = None) -> None:
+                        compact_dir: Path | None = None, profile: str = "quick") -> None:
     by_prefix = {prefix: directory for _, directory, prefix in catalogs}
     values = {
+        "GENESIS_BUILD_PROFILE": ("STRING", profile),
         "SEGACD_BUILD_NATIVE_RUNNER": ("BOOL", "ON"),
         "SEGACD_BIOS_PROBE_MODULE_DIR": ("PATH", str(by_prefix["segacd_bios"])),
         "SEGACD_BIOS_PROBE_RAM_MODULE_DIR": ("PATH", str(by_prefix["segacd_main_ram"])),
@@ -308,7 +309,7 @@ def run(args: argparse.Namespace) -> dict:
             compact_warning = f"Catalog compaction exited {error.returncode}; retaining original registry"
             print(compact_warning, file=sys.stderr)
             compact_dir = None
-    write_initial_cache(cache_path, bundle["catalogs"], sdl2_dir, compact_dir)
+    write_initial_cache(cache_path, bundle["catalogs"], sdl2_dir, compact_dir,getattr(args,"profile","quick"))
     source_git = git_identity(source_root)
     core_git = {}
     for core in ("m68k-recomp-core", "z80-recomp-core"):
@@ -339,10 +340,12 @@ def run(args: argparse.Namespace) -> dict:
     if args.configure or args.build:
         cmake = args.cmake or "cmake"
         subprocess.run([cmake, "-S", str(consumer_root), "-B", str(build_dir),
-                        "-C", str(cache_path), f"-DSEGACD_ENGINE_ROOT={source_root}"], check=True, env=process_env)
+                        "-C", str(cache_path), f"-DSEGACD_ENGINE_ROOT={source_root}",
+                        "-DGENESIS_BUILD_PROFILE="+getattr(args,"profile","quick")], check=True, env=process_env)
         provenance["configured"] = True
     if args.build:
-        subprocess.run([args.cmake or "cmake", "--build", str(build_dir), "--target", "SonicCD",
+        target=args.target or load_json(consumer_root/"title.json")["programs"][0]["target"]
+        subprocess.run([args.cmake or "cmake", "--build", str(build_dir), "--target", target,
                         "--config", args.configuration, "--parallel", str(args.parallel)], check=True, env=process_env)
         provenance["built"] = True
     provenance_path.write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
@@ -363,11 +366,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sdl2-dir", required=True, type=Path)
     parser.add_argument("--cmake", help="CMake executable; defaults to cmake on PATH")
     parser.add_argument("--configure", action="store_true", help="configure after validating and writing cache")
-    parser.add_argument("--build", action="store_true", help="configure and build SonicCD from source")
+    parser.add_argument("--build", action="store_true", help="configure and build the title from source")
+    parser.add_argument("--target", help="Manifest program target (default: its first program)")
+    parser.add_argument("--profile",choices=("quick","release"),default="quick")
     parser.add_argument("--configuration", default="Release")
     parser.add_argument("--parallel", type=int, default=4)
-    parser.add_argument("--canonicalize-catalogs", action=argparse.BooleanOptionalAction, default=True,
-                        help="compact equivalent generated metadata in original priority (default: enabled; unsupported formats retain original registry)")
+    parser.add_argument("--canonicalize-catalogs", action=argparse.BooleanOptionalAction, default=False,
+                        help="explicit experimental compact metadata selection; default retains the qualified registry")
     args = parser.parse_args(argv)
     if args.parallel < 1:
         parser.error("--parallel must be positive")

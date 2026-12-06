@@ -9,10 +9,12 @@ submodule.
 ## Sonic CD
 
 [SonicCDRecomp](https://github.com/mstan/SonicCDRecomp) is the first consumer.
-Its [standalone engine build guide](https://github.com/mstan/SonicCDRecomp/blob/main/docs/BUILDING.md)
+Its [shared engine build guide](https://github.com/mstan/SonicCDRecomp/blob/main/docs/BUILDING.md)
 shows how to generate native catalogs from an owned BIOS and disc image and
 build the playable game. The game repository supplies the input checks, catalog
-recipe, title-specific rendering and loading code, launcher and packaging.
+recipe, title-specific rendering and loading hooks. The engines own the common
+launcher, input preparation, build and packaging pipeline. A BIOS-only title
+uses the same app/provider with a BIOS file and no disc requirement.
 BIOS images, game media and generated catalogs stay in local build directories.
 
 ## Dependencies
@@ -45,16 +47,18 @@ ctest --test-dir build -C Release --output-on-failure --timeout 0
 ```
 
 Consumers can link `segacd::devices`, `segacd::disc_image` and `segacd::machine`
-through CMake. To build a title's native SDL executable, the consumer sets
-`SEGACD_GAME_TARGET` and `SEGACD_GAME_SOURCES` and supplies the generated
-catalogs. `SEGACD_BUILD_TOOLS` makes the host generators and BIOS discovery
+through CMake. Titles call Genesis's `genesisrecomp_add_title` with the Sega CD
+machine provider in `cmake/SegaCDTitle.cmake`. `title.json` declares original
+inputs, recipe, artwork and hook bodies. `SEGACD_BUILD_TOOLS` makes the host generators and BIOS discovery
 probe available independently. The probe runs the original program for catalog
-discovery. The game executes the compiled native catalogs.
+discovery. The normal app tries guarded compiled catalogs first and runs a
+counted portable fallback for missing or changed instructions on all three CPUs.
 
 Windows builds use MinGW and Ninja. `GENESIS_BUILD_PROFILE=quick` is the
 default for local development and review; `release` selects optimized player
-builds through the same Genesis engine policy. This library integration does
-not yet provide the standard title launcher or counted player fallbacks.
+builds through the same Genesis engine policy. The common title builder invokes
+the Sega CD input provider automatically. `GENESIS_EXECUTION_PROFILE=hle` is the
+default; `lle` and `qa-stop` are explicit named build selections.
 
 The shared [license](LICENSE.md), [recompiler license](LICENSE-recompiler) and
 [ares notice](runner/cd/ARES-LICENSE.txt) accompany the extracted code.
@@ -73,18 +77,15 @@ inputs, procedure identity, artifact integrity and fixed code pins. Producer
 hashes identify the historical producer, without requiring it to be the newest
 tool. After reviewing an emitter change, `--refresh-generator` regenerates
 metadata incrementally and preserves unchanged operation files and objects.
-Runtime input caches and instruction maps are never release resources.
+Runtime bindings are derived from the selected originals using qualified file
+extents and vectors. Diagnostic-only captured images are excluded from native
+registration; reached sites use the counted fallback. Runtime input buffers,
+captures and instruction maps are never release resources.
 
 ## Release tools
 
-`tools/segacd/stage_release_runtime.ps1 -StageDir PATH [-RuntimeDir PATH]`
-uses the pinned Genesis release provider to copy and verify the transitive
-Windows DLL closure. Every staged executable and DLL must be x64. Runtime
-lookup is limited to the stage and the caller's approved redistributable
-directory. Consumers retain their payload allowlists, license/provenance
-checks, native-save policy and archive layout.
-
-Linux consumers can source
-`external/segagenesisrecomp/tools/release/appimage.sh` for verified pinned
-tool acquisition. A consumer with a separately qualified AppImage runtime
-retains its explicit runtime selection and corresponding license checks.
+Use `external/segagenesisrecomp/tools/package_title.py` for all title packages.
+It owns source/build quality, explicit resources, transitive runtime closure,
+library/font notices, converter freezing and archive policy. Quick builds are
+not release candidates. Select the release profile explicitly and ship no
+original firmware/media, generated source, private captures or personal saves.

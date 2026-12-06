@@ -5,6 +5,9 @@
 
 #include "presentation_ui.h"
 #include "app_title.h"
+#include "app_config.h"
+#include "input_map.h"
+#include "gamepad.h"
 #include "audio.h"
 #include "frame_pacer.h"
 #include "host_wait.h"
@@ -124,6 +127,8 @@ static void load_settings(const char *path,
         return;
     }
     data[size] = '\0';
+    /* Sectioned settings are owned by app_config, including Mods/bindings. */
+    if(strchr(data,'[')){free(data);return;}
     line = data;
     while (line && *line) {
         next = strchr(line, '\n');
@@ -135,32 +140,32 @@ static void load_settings(const char *path,
 }
 
 unsigned segacd_presentation_startup_scale(const char *path) {
-    SegaCDPresentationSettings settings={0};settings.internal_scale=1;
-    load_settings(path,&settings);return genesis_hd_scale((unsigned)settings.internal_scale);
+    (void)path;return genesis_hd_scale((unsigned)g_app_config.internal_scale);
+}
+void segacd_presentation_import_settings(const char *path) {
+    SegaCDPresentationSettings s={0};
+    s.fullscreen=g_app_config.fullscreen;s.window_scale=g_app_config.window_scale;
+    s.linear_filter=g_app_config.linear_filter;s.audio_enabled=1;s.volume=g_app_config.volume;
+    s.internal_scale=g_app_config.internal_scale;
+    s.view_mode=g_app_config.custom_widescreen?(g_app_config.custom_aspect==1?1:2):0;
+    load_settings(path,&s);
+    g_app_config.fullscreen=s.fullscreen;g_app_config.window_scale=s.window_scale;
+    g_app_config.linear_filter=s.linear_filter;g_app_config.volume=s.audio_enabled?s.volume:0;
+    g_app_config.internal_scale=s.internal_scale;
+    g_app_config.custom_widescreen=s.view_mode!=0;
+    if(s.view_mode==1)g_app_config.custom_aspect=1;
 }
 void segacd_presentation_native_jobs(SegaCDPresentation *p,int eligible) {
     if(p)p->native_jobs=eligible!=0;
 }
 static int save_settings(SegaCDPresentation *presentation) {
-    static const char format[] =
-        "fullscreen=%d\nwindow_scale=%d\nlinear_filter=%d\n"
-        "audio_enabled=%d\nvolume=%d\nview_mode=%d\ninternal_scale=%d\n";
-    char contents[192];
-    int content_length;
     if (!presentation || !presentation->settings_path) return 0;
-    content_length = snprintf(contents, sizeof(contents), format,
-                              presentation->settings.fullscreen,
-                              presentation->settings.window_scale,
-                              presentation->settings.linear_filter,
-                              presentation->settings.audio_enabled,
-                              presentation->settings.volume,
-                              presentation->settings.view_mode,
-                              presentation->settings.internal_scale);
-    if (content_length < 0 || (size_t)content_length >= sizeof(contents)) {
-        return 0;
-    }
-    return segacd_atomic_file_store(presentation->settings_path, contents,
-                                    (size_t)content_length);
+    g_app_config.fullscreen=presentation->settings.fullscreen;
+    g_app_config.window_scale=presentation->settings.window_scale;
+    g_app_config.linear_filter=presentation->settings.linear_filter;
+    g_app_config.volume=presentation->settings.audio_enabled?presentation->settings.volume:0;
+    g_app_config.internal_scale=presentation->settings.internal_scale;
+    return app_config_save(presentation->settings_path);
 }
 
 static void apply_audio(SegaCDPresentation *presentation) {
@@ -229,6 +234,8 @@ static int apply_setting(void *context, const char *key, int value) {
         if (value < RECOMP_RUNTIME_UI_VIEW_NATIVE ||
             value > RECOMP_RUNTIME_UI_VIEW_ADAPTIVE) return 0;
         presentation->settings.view_mode=value;
+        g_app_config.custom_widescreen=value!=RECOMP_RUNTIME_UI_VIEW_NATIVE;
+        g_app_config.custom_aspect=value==RECOMP_RUNTIME_UI_VIEW_FIXED_16_9?1:0;
         return 1;
     }
     return 0;
@@ -247,6 +254,7 @@ static void persist_settings(void *context,
 
 static unsigned supported_view_modes(void *context) {
     (void)context;
+    if(!segacd_app_title.view_create)return RECOMP_RUNTIME_UI_VIEW_MODE_NATIVE;
     return RECOMP_RUNTIME_UI_VIEW_MODE_NATIVE |
            RECOMP_RUNTIME_UI_VIEW_MODE_FIXED_16_9 |
            RECOMP_RUNTIME_UI_VIEW_MODE_ADAPTIVE;
@@ -335,6 +343,7 @@ static int map_controller_button(Uint8 button, int menu_open,
 static int game_inputs_held(const SegaCDPresentation *presentation) {
     size_t i;
     if (!presentation) return 0;
+    if(input_map_key_mask(0)||gamepad_player_mask(0))return 1;
     for (i = 0; i < sizeof(presentation->game_keys) /
                     sizeof(presentation->game_keys[0]); ++i) {
         if (presentation->game_keys[i]) return 1;
@@ -372,18 +381,18 @@ SegaCDPresentation *segacd_presentation_create(SDL_Window *window,
     presentation->height = SEGACD_DEFAULT_HEIGHT;
     presentation->force_mute = force_mute != 0;
     presentation->settings.fullscreen = 0;
-    presentation->settings.window_scale = 3;
-    presentation->settings.linear_filter = 0;
+    presentation->settings.window_scale = g_app_config.window_scale;
+    presentation->settings.linear_filter = g_app_config.linear_filter;
     presentation->settings.audio_enabled = 1;
-    presentation->settings.volume = 100;
-    presentation->settings.view_mode = RECOMP_RUNTIME_UI_VIEW_NATIVE;
-    presentation->settings.internal_scale=1;
+    presentation->settings.volume = g_app_config.volume;
+    presentation->settings.view_mode = segacd_app_title.view_create&&g_app_config.custom_widescreen?
+        (g_app_config.custom_aspect==1?RECOMP_RUNTIME_UI_VIEW_FIXED_16_9:RECOMP_RUNTIME_UI_VIEW_ADAPTIVE):RECOMP_RUNTIME_UI_VIEW_NATIVE;
+    presentation->settings.internal_scale=g_app_config.internal_scale;
     if (!presentation->settings_path) {
         free(presentation->timing);
         free(presentation);
         return NULL;
     }
-    load_settings(presentation->settings_path, &presentation->settings);
     presentation->internal_scale=genesis_hd_scale((unsigned)presentation->settings.internal_scale);
     presentation->hd_requested=presentation->internal_scale>1||getenv("GENESIS_INTERNAL_SCALE")!=NULL;
     gvdp_hd_enable(presentation->hd_requested);
@@ -539,8 +548,8 @@ unsigned segacd_presentation_view_width(const SegaCDPresentation *presentation) 
     int w=0,h=0;
     if (!presentation || presentation->settings.view_mode==RECOMP_RUNTIME_UI_VIEW_NATIVE)
         return SEGACD_DEFAULT_WIDTH;
-    if (presentation->settings.view_mode==RECOMP_RUNTIME_UI_VIEW_FIXED_16_9) {
-        w=16;h=9;
+    if (presentation->settings.view_mode==RECOMP_RUNTIME_UI_VIEW_FIXED_16_9 || g_app_config.custom_aspect) {
+        w=g_app_config.custom_aspect==2?21:g_app_config.custom_aspect==3?32:16;h=9;
     } else if (SDL_GetRendererOutputSize(presentation->renderer,&w,&h)!=0 || w<=0 || h<=0)
         return SEGACD_DEFAULT_WIDTH;
     uint64_t width=((uint64_t)SEGACD_DEFAULT_HEIGHT*(unsigned)w+(unsigned)h/2u)/(unsigned)h;

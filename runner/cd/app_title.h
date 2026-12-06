@@ -8,7 +8,7 @@ typedef struct SegaCDAppTitle {
     unsigned max_view_width;
     int requires_disc;
     const SegaCDNativeProgram *(*program)(void);
-    int (*bind_inputs)(const uint8_t *,size_t,const char *);
+    int (*bind_inputs)(const uint8_t *,size_t,SegaCDImage *);
     int (*accept_bios)(const uint8_t *,size_t);
     int (*accept_disc)(const uint8_t *);
     void (*install_services)(SegaCDMachine *,const SegaCDImage *);
