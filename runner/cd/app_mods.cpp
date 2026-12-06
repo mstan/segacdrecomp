@@ -144,6 +144,8 @@ extern "C" void segacd_mod_program(const char *name,unsigned cpu,uint32_t base,s
 extern "C" int segacd_mod_apply(const char *plan,const rmod_patch *p,size_t n,const rmod_hook *h,size_t hn,
     SegaCDModHook callback,SegaCDModFinish end,void *u,uint8_t out[32]) {
     if(!session||!plan||!out)return 0;auto& s=*session;
+    if(s.owner!=std::this_thread::get_id())return 0;
+    if(s.busy){refuse(s,"A mod transaction is already active.");return 0;}
     s.plan=plan;s.hook=callback;s.finish=end;s.hook_user=u;
     int result=apply(s,p,n,h,hn,out);
     /* Hook activation belongs to this batch, not a later program load. */
