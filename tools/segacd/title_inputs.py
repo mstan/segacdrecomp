@@ -44,22 +44,52 @@ def prepare(request):
     if disc.suffix.lower()!='.sgcd':raise ValueError('Select an SGCD image or the original CUE/BIN set')
     recipe_path=(title/manifest['native_recipe']).resolve(strict=True)
     catalogs=work/'catalogs';tools=work/'tools';z80_build=work/'z80-frontend'
-    if not (catalogs/'generation-provenance.json').is_file():
-        run([cmake,'-S',engine,'-B',tools,'-G','Ninja','-DBUILD_TESTING=OFF',
+    frontend=(title/manifest['z80_frontend']).resolve(strict=True)
+    def revision(path):
+        return subprocess.check_output(['git','-C',str(path),'rev-parse','HEAD'],text=True).strip()
+    identity={'engine':revision(engine),'genesis':revision(genesis),'z80_frontend':revision(frontend)}
+    def generator_hashes():
+        result={}
+        for directory,name in ((tools,'segacd_module_recompiler'),(tools,'segacd_bios_floor_probe'),
+                               (tools,'segacd_z80_code_map'),(z80_build,'SmsRecomp')):
+            try:result[name]=native_catalog_build.sha256_file(executable(directory,name))
+            except ValueError:result[name]=None
+        return result
+    identity['executables']=generator_hashes()
+    provenance=catalogs/'generation-provenance.json'
+    previous=json.loads(provenance.read_text(encoding='utf-8')) if provenance.is_file() else {}
+    regenerate=(previous.get('generator_identity')!=identity or
+                previous.get('recipe_sha256')!=native_catalog_build.sha256_file(recipe_path))
+    if regenerate:
+        # Keep a retained CMake source path when it is the exact same clean
+        # engine revision; changing only its spelling would discard caches.
+        tool_source=engine
+        if (tools/'CMakeCache.txt').is_file():
+            for line in (tools/'CMakeCache.txt').read_text().splitlines():
+                if line.startswith('CMAKE_HOME_DIRECTORY:INTERNAL='):
+                    retained=Path(line.split('=',1)[1])
+                    if revision(retained)!=identity['engine'] or subprocess.check_output(
+                            ['git','-C',str(retained),'status','--porcelain','--untracked-files=no'],text=True).strip():
+                        raise ValueError('Retained generator source differs from the pinned engine')
+                    tool_source=retained
+        run([cmake,'-S',tool_source,'-B',tools,'-G','Ninja','-DBUILD_TESTING=OFF',
             '-DCMAKE_BUILD_TYPE=Release','-DGENESIS_BUILD_PROFILE=quick'])
         run([cmake,'--build',tools,'--target','segacd_module_recompiler','segacd_bios_floor_probe',
             'segacd_z80_code_map','--parallel',jobs])
-        frontend=(title/manifest['z80_frontend']).resolve(strict=True)
         run([cmake,'-S',frontend/'recompiler','-B',z80_build,'-G','Ninja',
             '-DCMAKE_BUILD_TYPE=Release','-DRECOMP_SHARED_CORE_ROOT='+str(genesis/'external')])
         run([cmake,'--build',z80_build,'--target','SmsRecomp','--parallel',jobs])
         run([sys.executable,engine/'tools/segacd/owned_native_generate.py',
-            '--recipe',recipe_path,'--source-root',engine,'--bios',bios,'--disc',disc,
+            '--recipe',recipe_path,'--source-root',tool_source,'--bios',bios,'--disc',disc,
             '--generator',executable(tools,'segacd_module_recompiler'),
             '--probe',executable(tools,'segacd_bios_floor_probe'),
             '--z80-generator',executable(z80_build,'SmsRecomp'),
             '--z80-decoder',executable(tools,'segacd_z80_code_map'),
-            '--output-dir',catalogs,'--cmake',cmake,'--parallel',jobs,'--resume'])
+            '--output-dir',catalogs,'--cmake',cmake,'--parallel',jobs,'--resume','--refresh-generator'])
+        refreshed=json.loads(provenance.read_text(encoding='utf-8'))
+        identity['executables']=generator_hashes()
+        refreshed['generator_identity']=identity
+        provenance.write_text(json.dumps(refreshed,indent=2)+'\n',encoding='utf-8')
     report=json.loads((catalogs/'generation-provenance.json').read_text(encoding='utf-8'))
     if report['recipe_sha256']!=native_catalog_build.sha256_file(recipe_path):
         raise ValueError('Retained catalog recipe differs; select its matching catalog workspace')

@@ -384,6 +384,16 @@ def source_image(source: dict, bios: Path, disc: Path, extracted: Path,
     return image
 
 
+def cleanup_generator_refresh(staging: Path, destination: Path):
+    if (staging.resolve().parent != destination.resolve().parent or
+            staging.name != destination.name + '-generator-refresh' or is_reparse(staging)):
+        raise RecipeError('unexpected generator staging cleanup path')
+    for item in staging.rglob('*'):
+        if item.name == '.git' or is_reparse(item):
+            raise RecipeError('unexpected repository or reparse point in generated staging')
+    shutil.rmtree(staging)
+
+
 def generate_image(row: dict, image: bytes, output: Path, generator: Path,
                    environment: dict[str, str], resume: bool = False,
                    refresh_generator: bool = False) -> dict:
@@ -413,7 +423,7 @@ def generate_image(row: dict, image: bytes, output: Path, generator: Path,
                 raise RecipeError(f"existing generated source was changed: {path}")
         if guard_digest(guard_records(output / "catalog" / f"{prefix}_module.c"), roots) != row["guard_sha256"].lower():
             raise RecipeError(f"existing required guard semantics differ: {prefix}")
-        if old.get('generator_sha256') != native_catalog_build.sha256_file(generator):
+        if old.get('generator_sha256') != native_catalog_build.sha256_file(generator) or refresh_generator:
             if not refresh_generator:
                 raise RecipeError('existing generator changed; use --refresh-generator after reviewing its change')
             # Regenerate beside the retained build. Publish changed files only,
@@ -427,14 +437,7 @@ def generate_image(row: dict, image: bytes, output: Path, generator: Path,
             fresh['catalog'] = str(output / 'catalog')
             fresh['refresh_from_generator_sha256'] = old.get('generator_sha256')
             (output / 'generation-provenance.json').write_text(json.dumps(fresh, indent=2) + '\n')
-            if (staging.resolve().parent != output.resolve().parent or
-                    staging.name != output.name + '-generator-refresh' or
-                    is_reparse(staging)):
-                raise RecipeError('unexpected generator staging cleanup path')
-            for item in staging.rglob('*'):
-                if item.name == '.git' or is_reparse(item):
-                    raise RecipeError('unexpected repository or reparse point in generated staging')
-            shutil.rmtree(staging)
+            cleanup_generator_refresh(staging, output)
             return fresh
         return old
     output.mkdir(parents=True, exist_ok=False)
@@ -616,6 +619,17 @@ def generate_z80_stages(recipe: dict, output: Path, profiles: dict, bios: Path, 
                 raise RecipeError("existing Z80 header lost its entry declaration")
             for item, source in zip(manifest['source_rows'], rows):
                 item['source'] = source
+            if args.refresh_generator:
+                staging = destination.with_name(destination.name + '-generator-refresh')
+                fresh = z80_native_generate.generate(rows, generator, staging, environment)
+                for key in ('c', 'header'):
+                    generated = Path(fresh['generated'][key]['path'])
+                    retained = Path(manifest['generated'][key]['path'])
+                    if generated.read_bytes() != retained.read_bytes():
+                        shutil.copyfile(generated, retained)
+                    fresh['generated'][key]['path'] = str(retained)
+                manifest = fresh
+                cleanup_generator_refresh(staging, destination)
             (destination / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
         else:
             manifest = z80_native_generate.generate(rows, generator, destination, environment)

@@ -87,7 +87,7 @@ int segacd_app_launch(const SegaCDAppTitle *title,const char *settings_path,
     settings.fullscreen=0;
     if(bios)snprintf(settings.bios_path,sizeof settings.bios_path,"%s",bios);
     RecompLauncherCGameInfo game={0};
-    game.name=title->name;game.platform="SEGA GENESIS";
+    game.name=title->name;game.platform="SEGA CD";
     game.num_players=1;game.rom_noun=title->requires_disc?"Disc":"BIOS";
     game.has_bios=title->requires_disc;
     game.bios_name="Sega CD BIOS";game.bios_verify=verify_bios;
