@@ -98,11 +98,14 @@ int segacd_app_launch(const SegaCDAppTitle *title,const char *settings_path,
     game.disc_verify=verify_disc;game.host_persists_paths=1;
     game.rom_cache_path=title->requires_disc?library_disc:library_bios;
     game.persist_setup=persist_setup;
-    game.system_media_title=title->requires_disc?"Sega CD disc":"Sega CD BIOS";
-    game.system_media_status=title->requires_disc?"Original disc image":"Original BIOS file";
-    game.system_media_note=title->requires_disc?"Choose your original disc image. CUE tracks stay beside their CUE file.":"Choose your original Sega CD BIOS file.";
+    /* system_media_title selects the NAND/system-import dashboard. Disc and
+     * BIOS titles use the ordinary image picker and cover-art card instead. */
+    game.setup_wizard_supported=title->requires_disc;
     game.prepare_use_selected_rom=1;
-    game.prepare_with_progress=prepare_media;
+    game.prepare_with_progress=title->requires_disc?prepare_media:NULL;
+    game.prepare_section_title="Sega CD disc";
+    game.prepare_disc_label="Prepare selected disc";
+    game.prepare_disc_note="Choose your original CUE/BIN set or SGCD image. Keep the tracks beside their CUE file; preparation is automatic.";
     game.prepare_busy_status="Preparing your selected image...";
     game.mods=app_config_machine_mods_supported(title->view_create!=NULL,0,0,0,settings_path);
     game.known_sha256=segacd_primary_sha256;game.num_known_sha256=1;
@@ -112,6 +115,7 @@ int segacd_app_launch(const SegaCDAppTitle *title,const char *settings_path,
     int cover_length=snprintf(cover,sizeof cover,"%s/img/%s",assets,title->cover);
     if(cover_length<0||(size_t)cover_length>=sizeof cover)return -1;
     game.boxart_path=cover;game.window_icon_path=cover;
+    recomp_launcher_set_game_version(title->version);
     recomp_launcher_set_preserve_sdl(1);
     int result=genesis_app_launcher_run(title->name,&settings,&game,assets,disc,selected_disc,disc_capacity);
     genesis_app_launcher_finish(result,&settings,&game,settings_path,NULL,selected_disc);
