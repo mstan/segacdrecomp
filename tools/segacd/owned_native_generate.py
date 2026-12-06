@@ -600,8 +600,10 @@ def generate_z80_stages(recipe: dict, output: Path, profiles: dict, bios: Path, 
             old_rows = [{key: value for key, value in row['source'].items() if key != 'reachable'}
                         for row in manifest["source_rows"]]
             current_rows = [{key: value for key, value in row.items() if key != 'reachable'} for row in rows]
-            if old_rows != current_rows or manifest["generator"]["sha256"] != generator_sha:
+            if old_rows != current_rows:
                 raise RecipeError(f"existing Z80 generator inputs changed: {name}")
+            if manifest["generator"]["sha256"] != generator_sha and not args.refresh_generator:
+                raise RecipeError('existing Z80 generator changed; use --refresh-generator after reviewing its change')
             for key in ("c", "header"):
                 item = manifest["generated"][key]
                 expected_path = destination / "seed" / "generated" / ("sonic_cd_z80_step.c" if key == "c" else "sonic_cd_z80_step.h")
