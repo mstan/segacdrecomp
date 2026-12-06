@@ -66,11 +66,9 @@ int segacd_app_launch(const SegaCDAppTitle *title,const char *settings_path,
     app_config_defaults();input_map_init_defaults();app_config_load(settings_path);
     segacd_presentation_import_settings(settings_path);
     char remembered_bios[512]={0},remembered_disc[4096]={0};
-    char *library=SDL_GetPrefPath("Recomp","SegaCD");
-    if(!library)return -1;
+    char library[4096];if(!segacd_app_library_directory(library,sizeof library))return -1;
     int b=snprintf(library_bios,sizeof library_bios,"%sbios.cfg",library);
     int d=snprintf(library_disc,sizeof library_disc,"%s%s.disc",library,title->settings_name);
-    SDL_free(library);
     if(b<0||(size_t)b>=sizeof library_bios||d<0||(size_t)d>=sizeof library_disc)return -1;
     if(!bios&&rom_cfg_read(library_bios,remembered_bios,sizeof remembered_bios))bios=remembered_bios;
     if(!disc&&rom_cfg_read(library_disc,remembered_disc,sizeof remembered_disc))disc=remembered_disc;

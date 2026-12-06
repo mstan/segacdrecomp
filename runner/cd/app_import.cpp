@@ -86,8 +86,8 @@ extern "C" int segacd_app_import_disc(const char *source,char *out,size_t capaci
         auto image=std::filesystem::u8path(source);
         if(SDL_strcasecmp(text(image.extension()).c_str(),".sgcd")){
             if(SDL_strcasecmp(text(image.extension()).c_str(),".cue"))throw std::runtime_error("Choose the original CUE/BIN set or an SGCD image.");
-            char *prefix=SDL_GetPrefPath("Recomp","SegaCD");if(!prefix)throw std::runtime_error("Cannot open the disc library.");
-            auto cache=std::filesystem::u8path(prefix)/"discs";SDL_free(prefix);
+            char prefix[4096];if(!segacd_app_library_directory(prefix,sizeof prefix))throw std::runtime_error("Cannot open the disc library.");
+            auto cache=std::filesystem::u8path(prefix)/"discs";
             std::filesystem::create_directories(cache);
             char *base=SDL_GetBasePath();if(!base)throw std::runtime_error("Cannot find the disc converter.");
             auto root=std::filesystem::u8path(base);SDL_free(base);
@@ -119,6 +119,22 @@ extern "C" int segacd_app_make_directory(const char *path)
 {
     try{std::filesystem::create_directories(std::filesystem::u8path(path));return 1;}
     catch(const std::exception& error){std::fprintf(stderr,"Profile folder: %s\n",error.what());return 0;}
+}
+extern "C" int segacd_app_library_directory(char *out,size_t capacity)
+{
+    try{
+        std::filesystem::path root;
+        const char *data=SDL_getenv("XDG_DATA_HOME");
+        if(data&&*data)root=std::filesystem::u8path(data)/"Recomp/SegaCD";
+        else{
+            char *path=SDL_GetPrefPath("Recomp","SegaCD");if(!path)return 0;
+            root=std::filesystem::u8path(path);SDL_free(path);
+        }
+        std::string value=text(root)+"/";if(value.size()>=capacity)return 0;
+        if(!root.is_absolute())throw std::runtime_error("The data directory must be an absolute path.");
+        std::filesystem::create_directories(root);
+        std::snprintf(out,capacity,"%s",value.c_str());return 1;
+    }catch(const std::exception& error){std::fprintf(stderr,"File library: %s\n",error.what());return 0;}
 }
 extern "C" int segacd_app_profile_path(const char *name,char *out,size_t capacity)
 {

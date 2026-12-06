@@ -1,18 +1,16 @@
 # Generated native Z80 fixtures
 
-These are flat-step outputs from the synthetic byte images embedded in
+The build generates flat-step outputs from the synthetic byte images embedded in
 `tests/segacd/z80_native_test.c`: `ED A0 00 00` (LDI followed by NOPs) and
 `FB 76 DB 01 D3 01 00 00` (EI; HALT; `IN A,(1)`; `OUT (1),A`; NOPs). They
 contain no game or BIOS bytes.
 
-Generator source: `F:/Projects/smsggrecomp/smsggrecomp/recompiler/src`, commit
-`224d5bb2c150a2c295033d35dec629ef9ee42940`. The private generator executable
-used for the checked-in outputs was
-`build/qa-segacd-z80-program-identity/bin/SmsRecomp-flat.exe`, SHA-256
-`C5E6301D9E49B60B947A383FE0E87FFBA7BF870B39E41D1FAEB4A8B7F9230CDF`.
+`z80_fixture_generate.c` calls the pinned shared decoder/emitter API. The four
+C/header outputs live under the build tree; no private generator binary or
+generated source checkout is needed. Instruction semantics are not handwritten
+in the test.
 
-Reproduce each fixture by writing its listed bytes to a `.bin` file and using
-a TOML file with `[game]`, `output_prefix = "proof_ldi"` (or
-`"proof_control"`), `platform = "sms"`, and `rom = "<matching .bin>"`, then
-run `SmsRecomp-flat.exe --game <toml> --flat-step`. The outputs are generated
-code; instruction semantics are not handwritten in the test.
+The existing terminal-miss assertions build as the explicitly named
+`segacd_z80_native_qa_stop_test`. The CTest name remains `segacd_z80_native`;
+no assertions are removed. Normal player/machine targets retain HLE with
+counted fallback. Building this target does not run a test suite.

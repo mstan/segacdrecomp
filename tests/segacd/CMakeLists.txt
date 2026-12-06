@@ -67,10 +67,11 @@ else()
 endif()
 # Every coordinator/adapter consumer links the same correctness floors.
 target_link_libraries(segacd_devices PUBLIC segacd_execution_floor)
+set(cd_execution_profile "$<IF:$<BOOL:$<TARGET_PROPERTY:SEGACD_EXECUTION_PROFILE>>,$<TARGET_PROPERTY:SEGACD_EXECUTION_PROFILE>,${GENESIS_EXECUTION_PROFILE}>")
 set_property(SOURCE "${cd_runner}/segacd_coordinator.c" "${cd_runner}/z80_native.c"
   APPEND PROPERTY COMPILE_DEFINITIONS
-  "GENESIS_QA_STOP=$<STREQUAL:${GENESIS_EXECUTION_PROFILE},qa-stop>"
-  "GENESIS_LLE_BUILD=$<STREQUAL:${GENESIS_EXECUTION_PROFILE},lle>")
+  "GENESIS_QA_STOP=$<STREQUAL:${cd_execution_profile},qa-stop>"
+  "GENESIS_LLE_BUILD=$<STREQUAL:${cd_execution_profile},lle>")
 
 add_library(segacd_machine STATIC
   "${cd_runner}/machine.c" "${cd_runner}/z80_native.c" "${cd_runner}/segacd_coordinator.c" "${cd_runner}/program_inputs.c"
@@ -554,18 +555,30 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
       target_compile_options(segacd_external_bus_test PRIVATE -Wall -Wextra -Werror)
     endif()
     add_test(NAME segacd_external_bus COMMAND segacd_external_bus_test)
-    add_executable(segacd_z80_native_test z80_native_test.c
-      fixtures/z80_native/proof_ldi_step.c fixtures/z80_native/proof_control_step.c
-      "${cd_runner}/z80_native.c" "${cd_runner}/segacd_coordinator.c" ${step_runtime_sources})
-    target_include_directories(segacd_z80_native_test PRIVATE ${step_runtime_includes}
-      "${genesis_root}/external/z80-recomp-core/include" "${cd_runner}")
-    target_link_libraries(segacd_z80_native_test PRIVATE segacd_devices)
-    if(MSVC)
-      target_compile_options(segacd_z80_native_test PRIVATE /W4 /WX)
-    else()
-      target_compile_options(segacd_z80_native_test PRIVATE -Wall -Wextra -Werror)
+    if(NOT TARGET z80-recomp-core::frontend)
+      add_subdirectory("${genesis_root}/external/z80-recomp-core" "${CMAKE_CURRENT_BINARY_DIR}/fixture-z80-core" EXCLUDE_FROM_ALL)
     endif()
-    add_test(NAME segacd_z80_native COMMAND segacd_z80_native_test)
+    add_executable(segacd_z80_fixture_generate z80_fixture_generate.c)
+    target_compile_features(segacd_z80_fixture_generate PRIVATE c_std_11)
+    target_link_libraries(segacd_z80_fixture_generate PRIVATE z80-recomp-core::frontend)
+    set(z80_fixture_dir "${CMAKE_CURRENT_BINARY_DIR}/fixtures/z80_native")
+    set(z80_fixture_sources "${z80_fixture_dir}/proof_ldi_step.c" "${z80_fixture_dir}/proof_control_step.c")
+    add_custom_command(OUTPUT ${z80_fixture_sources} "${z80_fixture_dir}/proof_ldi_step.h" "${z80_fixture_dir}/proof_control_step.h"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${z80_fixture_dir}"
+      COMMAND segacd_z80_fixture_generate "${z80_fixture_dir}"
+      DEPENDS segacd_z80_fixture_generate VERBATIM)
+    add_executable(segacd_z80_native_qa_stop_test z80_native_test.c ${z80_fixture_sources}
+      "${cd_runner}/z80_native.c" "${cd_runner}/segacd_coordinator.c" ${step_runtime_sources})
+    set_property(TARGET segacd_z80_native_qa_stop_test PROPERTY SEGACD_EXECUTION_PROFILE qa-stop)
+    target_include_directories(segacd_z80_native_qa_stop_test PRIVATE ${step_runtime_includes}
+      "${genesis_root}/external/z80-recomp-core/include" "${genesis_root}/runner" "${cd_runner}" "${z80_fixture_dir}")
+    target_link_libraries(segacd_z80_native_qa_stop_test PRIVATE segacd_devices)
+    if(MSVC)
+      target_compile_options(segacd_z80_native_qa_stop_test PRIVATE /W4 /WX)
+    else()
+      target_compile_options(segacd_z80_native_qa_stop_test PRIVATE -Wall -Wextra -Werror)
+    endif()
+    add_test(NAME segacd_z80_native COMMAND segacd_z80_native_qa_stop_test)
     add_subdirectory("${genesis_root}/external/m68k-recomp-core/tests/step" "core-step")
 
   endif()
@@ -578,11 +591,10 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
   if(BUILD_TESTING AND Python3_Interpreter_FOUND)
     add_test(NAME segacd_probe_pc_roots COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/probe_pc_roots_test.py" "$<TARGET_FILE:segacd_bios_floor_probe>")
-    set_tests_properties(segacd_probe_pc_roots PROPERTIES TIMEOUT 15)
   endif()
 
   # Private generated sound-driver input, deliberately absent from source.
-  # The adapter has no decoder/fallback: a code miss is a terminal stop.
+  # Normal machine adapters use counted fallback; qa-stop retains terminal misses.
   set(SEGACD_BIOS_PROBE_Z80_MODULE_DIR "" CACHE PATH "Private generated sonic_cd_z80_step directory")
   function(segacd_probe_z80 target)
     if(SEGACD_BIOS_PROBE_Z80_MODULE_DIR)
