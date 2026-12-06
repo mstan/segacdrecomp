@@ -47,6 +47,17 @@ def prepare(request):
     frontend=(title/manifest['z80_frontend']).resolve(strict=True)
     def revision(path):
         return subprocess.check_output(['git','-C',str(path),'rev-parse','HEAD'],text=True).strip()
+    def retained_source(directory,source):
+        cache=directory/'CMakeCache.txt'
+        if cache.is_file():
+            for line in cache.read_text().splitlines():
+                if line.startswith('CMAKE_HOME_DIRECTORY:INTERNAL='):
+                    retained=Path(line.split('=',1)[1])
+                    if revision(retained)!=revision(source) or subprocess.check_output(
+                            ['git','-C',str(retained),'status','--porcelain','--untracked-files=no'],text=True).strip():
+                        raise ValueError('Retained generator source differs from the pinned engine')
+                    return retained
+        return source
     identity={'engine':revision(engine),'genesis':revision(genesis),'z80_frontend':revision(frontend)}
     def generator_hashes():
         result={}
@@ -63,20 +74,12 @@ def prepare(request):
     if regenerate:
         # Keep a retained CMake source path when it is the exact same clean
         # engine revision; changing only its spelling would discard caches.
-        tool_source=engine
-        if (tools/'CMakeCache.txt').is_file():
-            for line in (tools/'CMakeCache.txt').read_text().splitlines():
-                if line.startswith('CMAKE_HOME_DIRECTORY:INTERNAL='):
-                    retained=Path(line.split('=',1)[1])
-                    if revision(retained)!=identity['engine'] or subprocess.check_output(
-                            ['git','-C',str(retained),'status','--porcelain','--untracked-files=no'],text=True).strip():
-                        raise ValueError('Retained generator source differs from the pinned engine')
-                    tool_source=retained
+        tool_source=retained_source(tools,engine)
         run([cmake,'-S',tool_source,'-B',tools,'-G','Ninja','-DBUILD_TESTING=OFF',
             '-DCMAKE_BUILD_TYPE=Release','-DGENESIS_BUILD_PROFILE=quick'])
         run([cmake,'--build',tools,'--target','segacd_module_recompiler','segacd_bios_floor_probe',
             'segacd_z80_code_map','--parallel',jobs])
-        run([cmake,'-S',frontend/'recompiler','-B',z80_build,'-G','Ninja',
+        run([cmake,'-S',retained_source(z80_build,frontend/'recompiler'),'-B',z80_build,'-G','Ninja',
             '-DCMAKE_BUILD_TYPE=Release','-DRECOMP_SHARED_CORE_ROOT='+str(genesis/'external')])
         run([cmake,'--build',z80_build,'--target','SmsRecomp','--parallel',jobs])
         run([sys.executable,engine/'tools/segacd/owned_native_generate.py',
