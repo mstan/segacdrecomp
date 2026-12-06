@@ -2,6 +2,7 @@
 #define SEGACD_QA_DEBUG_H
 
 #include "machine.h"
+#include "execution_profile.h"
 
 typedef struct SegaCDDebugServer SegaCDDebugServer;
 typedef void (*SegaCDDebugWriteLog)(void *user,const char *space,
@@ -14,6 +15,7 @@ typedef int (*SegaCDDebugCapture)(void *user,const char *path,const SegaCDMachin
  * BYTE; pad PORT MASK; pause 0|1; step [FRAMES]; quit; capture PATH;
  * inspect. Numbers accept C base prefixes. read returns hex bytes; write
  * handles one byte. inspect copies cached machine state without bus accesses. */
+#if SEGACD_ENABLE_QA
 SegaCDDebugServer *segacd_debug_start(SegaCDMachine *,uint16_t port,
                                       SegaCDDebugWriteLog,SegaCDDebugCapture,
                                       void *user,char *error,size_t error_size);
@@ -30,5 +32,16 @@ uint16_t segacd_debug_pad(const SegaCDDebugServer *,unsigned port);
 /* Shared pause state for commands and host controls such as the P key. */
 void segacd_debug_pause(SegaCDDebugServer *,int paused);
 int segacd_debug_is_paused(const SegaCDDebugServer *);
+#else
+/* Release targets do not link the listener implementation. The normal frame
+ * loop retains the same local pause/input contract without socket calls. */
+static inline void segacd_debug_stop(SegaCDDebugServer *s){(void)s;}
+static inline void segacd_debug_poll(SegaCDDebugServer *s){(void)s;}
+static inline int segacd_debug_should_run_frame(SegaCDDebugServer *s){(void)s;return 1;}
+static inline int segacd_debug_quit_requested(const SegaCDDebugServer *s){(void)s;return 0;}
+static inline uint16_t segacd_debug_pad(const SegaCDDebugServer *s,unsigned p){(void)s;(void)p;return 0;}
+static inline void segacd_debug_pause(SegaCDDebugServer *s,int p){(void)s;(void)p;}
+static inline int segacd_debug_is_paused(const SegaCDDebugServer *s){(void)s;return 0;}
+#endif
 
 #endif

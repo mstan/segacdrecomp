@@ -48,7 +48,7 @@ function(genesisrecomp_machine_segacd program input_rom)
     set(cd "${SEGACD_APP_SOURCE_ROOT}/runner/cd")
     set(gr "${RECOMP_ROOT}/runner")
     set(runner "${cd}/app.c" "${cd}/app_frontend.c" "${cd}/app_import.cpp" "${cd}/app_diagnostics.c" "${cd}/presentation.c" "${cd}/presentation_ui.c"
-      "${cd}/bios_services.c" "${cd}/bios_tables.c" "${cd}/backup.c" "${cd}/audio_mix.c" "${cd}/audio_native.c" "${cd}/debug.c"
+      "${cd}/bios_services.c" "${cd}/bios_tables.c" "${cd}/backup.c" "${cd}/audio_mix.c" "${cd}/audio_native.c"
       "${gr}/video/genesis_raster_jobs.c" "${gr}/video/genesis_hd_gpu.c"
       "${gr}/audio.c" "${gr}/engine_worker.c" "${gr}/host_stream.c" "${gr}/persist_writer.c" "${gr}/host_atomic_file.c"
       "${gr}/app_launcher.c" "${gr}/app_config.c" "${gr}/input_map.c"
@@ -56,6 +56,9 @@ function(genesisrecomp_machine_segacd program input_rom)
       "${gr}/audio/sn76489.c" "${gr}/audio/ym2612_ymfm.cpp"
       "${gr}/external/ymfm/src/ymfm_opn.cpp" "${gr}/external/ymfm/src/ymfm_ssg.cpp"
       "${gr}/external/ymfm/src/ymfm_adpcm.cpp" "${gr}/external/ymfm/src/ymfm_pcm.cpp")
+    if(NOT GENESIS_BUILD_PROFILE STREQUAL "release")
+        list(APPEND runner "${cd}/debug.c")
+    endif()
     if(NOT bios_only)
         list(APPEND runner "${cd}/original_inputs.cpp" "${cd}/catalog_program.c")
         get_filename_component(bundle "${SEGACD_BIOS_PROBE_MODULE_DIR}/../../.." ABSOLUTE)
@@ -79,6 +82,7 @@ function(genesisrecomp_machine_segacd_target target program)
         "${gr}/video" "${gr}/external/ymfm/src" "${RECOMP_ROOT}/recompiler/src"
         "${RECOMP_ROOT}/runner/external/clownmdemu" ${SDL2_PARENT_INCLUDE_DIRS})
     target_compile_definitions(${target} PRIVATE ${defs} _CRT_SECURE_NO_WARNINGS
+        SEGACD_ENABLE_QA=$<NOT:$<STREQUAL:${GENESIS_BUILD_PROFILE},release>>
         GENESIS_HD_JOBS=1 GENESIS_ENGINE_WORKERS=$<BOOL:${GENESIS_ENGINE_WORKERS}>)
     target_compile_definitions(segacd_machine PRIVATE GENESIS_HD_JOBS=1
         GENESIS_ENGINE_WORKERS=$<BOOL:${GENESIS_ENGINE_WORKERS}>)

@@ -8,4 +8,7 @@
 #ifndef GENESIS_LLE_BUILD
 #define GENESIS_LLE_BUILD 0
 #endif
+#ifndef SEGACD_ENABLE_QA
+#define SEGACD_ENABLE_QA 1
+#endif
 #endif

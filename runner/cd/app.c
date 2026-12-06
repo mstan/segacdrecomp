@@ -160,8 +160,10 @@ int main(int argc,char **argv)
         if(!strcmp(argv[i],"--headless"))headless=1;
         else if(!strcmp(argv[i],"--scripted-input-only"))scripted_input_only=1;
         else if(!strcmp(argv[i],"--mute"))mute=1;
+#if SEGACD_ENABLE_QA
         else if(!strcmp(argv[i],"--start-paused"))start_paused=1;
         else if(i+1<argc&&!strcmp(argv[i],"--debug-port")){if(!parse_number(argv[++i],&debug_port)||debug_port>65535)return 2;debug_requested=1;}
+#endif
         else if(i+1<argc&&!strcmp(argv[i],"--bios"))bios_path=argv[++i];
         else if(i+1<argc&&!strcmp(argv[i],"--disc"))disc_path=argv[++i];
         else if(i+1<argc&&!strcmp(argv[i],"--disc-image-sha256"))disc_identity=argv[++i];
@@ -175,7 +177,11 @@ int main(int argc,char **argv)
         else {fprintf(stderr,"Unknown/incomplete option: %s\n",argv[i]);return 2;}
     }
     if((headless&&!frame_limit)||(start_paused&&!debug_requested)) {
-        fprintf(stderr,"Sega CD --bios <owned BIOS> --disc <verified SGCD> [--disc-image-sha256 <expected complete image>] [--backup file] [--settings file] [--headless --frames N --mute] [--pad frame:duration:mask] [--dump directory] [--wav file] [--debug-port N [--start-paused]]\n");return 2;
+        fprintf(stderr,"Sega CD --bios <owned BIOS> --disc <verified SGCD> [--disc-image-sha256 <expected complete image>] [--backup file] [--settings file] [--headless --frames N --mute] [--pad frame:duration:mask] [--dump directory] [--wav file]"
+#if SEGACD_ENABLE_QA
+            " [--debug-port N [--start-paused]]"
+#endif
+            "\n");return 2;
     }
     if(disc_identity&&!parse_sha256(disc_identity,expected_disc)) {
         fprintf(stderr,"Expected disc image SHA-256 must be exactly 64 hex digits\n");return 2;
@@ -248,12 +254,14 @@ int main(int argc,char **argv)
     audio_set_master_volume(mute?0:100);
     if(wav_path&&audio_wav_start(wav_path)!=0){fprintf(stderr,"Cannot create WAV capture\n");segacd_native_audio_destroy(audio);segacd_machine_close(&machine);segacd_image_close(image);SDL_Quit();return 2;}
     SegaCDDebugServer*debug=NULL;
+#if SEGACD_ENABLE_QA
     if(debug_requested) {
         debug=segacd_debug_start(&machine,(uint16_t)debug_port,debug_write_log,debug_capture,&machine,error,sizeof error);
         if(!debug){fprintf(stderr,"QA control: %s\n",error);audio_wav_stop();segacd_native_audio_destroy(audio);segacd_machine_close(&machine);segacd_image_close(image);SDL_Quit();return 2;}
         segacd_debug_pause(debug,start_paused);
         printf("QA control listening on 127.0.0.1:%u\n",segacd_debug_port(debug));fflush(stdout);
     }
+#endif
     SDL_Window*window=NULL;SDL_Renderer*renderer=NULL;
     SegaCDPresentation *presentation=NULL;
     if(!headless) {
@@ -358,19 +366,34 @@ int main(int argc,char **argv)
     }
     SegaCDNativeAudioStats stats;segacd_native_audio_get_stats(audio,&stats);
     for(unsigned cpu=0;cpu<2;++cpu) {
-        printf("CPU %s native=%llu interpreted=%llu missed=%llu lastPC=%06X\n",
+        long double total=(long double)machine.coordinator.native_steps[cpu]+
+                          (long double)machine.coordinator.floor_steps[cpu];
+        double share=total>0?(double)(100.0L*machine.coordinator.native_steps[cpu]/total):0;
+        printf("CPU %s native=%llu interpreted=%llu missed=%llu nativeDispatchShare=%.2f%% lastPC=%06X\n",
             cpu?"sub68000":"main68000",
             (unsigned long long)machine.coordinator.native_steps[cpu],
             (unsigned long long)machine.coordinator.floor_steps[cpu],
             (unsigned long long)machine.coordinator.misses[cpu].total,
+            share,
             machine.coordinator.cpu[cpu].state.regs.PC);
         segacd_miss_report(stdout,cpu?"sub68000":"main68000",&machine.coordinator.misses[cpu]);
     }
-    printf("CPU z80 native=%llu interpreted=%llu missed=%llu lastPC=%04X missPC=%04X\n",
+    long double z80_total=(long double)machine.z80.native_steps+machine.z80.interpreted_steps;
+    double z80_share=z80_total>0?(double)(100.0L*machine.z80.native_steps/z80_total):0;
+    printf("CPU z80 native=%llu interpreted=%llu missed=%llu nativeDispatchShare=%.2f%% lastPC=%04X missPC=%04X\n",
         (unsigned long long)machine.z80.native_steps,(unsigned long long)machine.z80.interpreted_steps,
         (unsigned long long)machine.z80.misses.total,
+        z80_share,
         machine.z80.state.pc,machine.z80.miss_pc);
     segacd_miss_report(stdout,"z80",&machine.z80.misses);
+    SegaCDAppServiceStats service_stats={0};
+    if(title->service_stats&&title->service_stats(&service_stats))
+        printf("Host service %s installed=%d requested=%llu completed=%llu declined=%llu\n",
+            service_stats.name?service_stats.name:"title",
+            service_stats.installed,
+            (unsigned long long)service_stats.requested,
+            (unsigned long long)service_stats.completed,
+            (unsigned long long)service_stats.declined);
     uint64_t bios_completed=0,bios_declined=0;
     segacd_bios_services_stats(&bios_completed,&bios_declined);
     printf("BIOS table services completed=%llu declined=%llu\n",
