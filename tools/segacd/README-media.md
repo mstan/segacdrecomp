@@ -1,5 +1,11 @@
 # Shared owned-disc media tools
 
+The single implementation and its checks live in the pinned Genesis engine's
+`tools/segacd` directory. `shared_media.py` imports that provider for Sega CD
+catalog generation and input validation. Run its converter, extractor and
+media checks there. The historical interface notes below describe that same
+provider.
+
 `disc_image.py` normalizes supported raw CUE/BIN media to SGCDIMG1.
 `sgcd_owned_extract.py` verifies that container, provides bounded ISO9660
 reads and extracts original program files for native recompilation builds.
@@ -17,6 +23,7 @@ not be compared as if interchangeable. S3K's CD campaign keeps its qualified
 ISO identity and per-track audio hashes, then converts content to S3K formats.
 The native CD consumer continues to qualify its original BIOS and raw image.
 
-Run `python tools/segacd/test_sgcd_owned_extract.py` and
-`python tools/segacd/test_owned_media.py`. The fixtures contain no owned data.
+Run `python external/segagenesisrecomp/tools/segacd/test_sgcd_owned_extract.py`
+and `python external/segagenesisrecomp/tools/segacd/test_owned_media.py`.
+The fixtures contain no owned data.
 Consumer tests must also qualify their game-specific transforms and resources.
