@@ -17,6 +17,12 @@ order, its guard words (still copied from the bound image at bind time), its
 cycles and its word counts, and the runtime keeps its module order and
 first-match lookup. Builtin entries (m68k_step_illegal/unimplemented) are kept.
 
+The engine's fixed catalogs (BIOS, Main RAM, Sub program, boot programs and
+the Sub patch) also keep every <prefix>_at_<PC> name as an external function
+that calls its shared operation, because titles may call those by name (for
+example a guarded service that falls back to the original boot operation).
+Catalogs found at run time are reached only through their tables.
+
 Units are cut by content, not by catalog: operations are sorted by name and a
 unit ends at a content-defined boundary between a minimum and maximum size, so
 adding or removing bodies changes only the units that hold them. Files are only
@@ -46,6 +52,9 @@ BUILTINS = frozenset({"m68k_step_illegal", "m68k_step_unimplemented"})
 OP_PREFIX = "segacd_op_"
 OP_HEX = 16
 DEFAULT_TARGET = 4 * 1024 * 1024
+# Catalogs whose per-PC operation names stay linkable (see the module comment).
+NAMED_CATALOGS = frozenset({"segacd_bios", "segacd_main_ram", "segacd_sub",
+                            "segacd_boot_main", "segacd_boot_sub", "segacd_sub_patch"})
 
 
 class ShardError(ValueError):
@@ -192,11 +201,13 @@ def tool_identity() -> str:
     return sha256_bytes(Path(__file__).read_bytes())
 
 
-def input_identity(catalogs: list[tuple[str, Path, str]], digests: dict[str, str], target: int) -> str:
+def input_identity(catalogs: list[tuple[str, Path, str]], digests: dict[str, str], target: int,
+                   named: frozenset[str] = NAMED_CATALOGS) -> str:
     """Identity of everything the output depends on: this tool, the target size,
-    the ordered catalog list and each generated source file's SHA-256."""
+    the named catalogs, the ordered catalog list and each generated source
+    file's SHA-256."""
     digest = hashlib.sha256()
-    digest.update(f"{SCHEMA}\n{tool_identity()}\n{target}\n".encode())
+    digest.update(f"{SCHEMA}\n{tool_identity()}\n{target}\n{','.join(sorted(named))}\n".encode())
     for role, directory, prefix in catalogs:
         digest.update(f"{role}|{prefix}\n".encode())
         for name in [f"{prefix}.h", f"{prefix}_module.c"] + [f"{prefix}_part{n:02d}.c" for n in range(PARTS)]:
@@ -232,18 +243,19 @@ def up_to_date(output: Path, identity: str) -> dict | None:
 
 
 def shard(catalogs: list[tuple[str, Path, str]], output: Path, *, target: int = DEFAULT_TARGET,
-          digests: dict[str, str] | None = None) -> dict:
+          digests: dict[str, str] | None = None, named: frozenset[str] = NAMED_CATALOGS) -> dict:
     if target < 64 * 1024:
         raise ShardError("unit size target must be at least 64 KiB")
+    named = frozenset(named)
     output.mkdir(parents=True, exist_ok=True)
-    identity = input_identity(catalogs, digests or file_digests(catalogs), target)
+    identity = input_identity(catalogs, digests or file_digests(catalogs), target, named)
     current = up_to_date(output, identity)
     if current is not None:
         current["reused"] = True
         return current
     minimum, maximum = target // 2, target * 2
     bodies: dict[str, str] = {}
-    function_count = function_bytes = entry_count = 0
+    function_count = function_bytes = entry_count = named_count = 0
     tables: list[tuple[str, str]] = []
     unit_text: list[str] = []
     unit_used: set[str] = set()
@@ -280,6 +292,13 @@ def shard(catalogs: list[tuple[str, Path, str]], output: Path, *, target: int = 
         table, used, count = table_unit(read_text(module_path), prefix, module_path, aliases)
         entry_count += count
         text = f"/* {role} {prefix} */\n{header}{table}"
+        if prefix in named:
+            # Same function under its generated name: one call to the shared
+            # operation, for callers outside the dispatch tables.
+            text += "".join(f"void {symbol}(M68kStepContext *ctx){{{aliases[symbol]}(ctx);}}\n"
+                            for symbol in sorted(aliases))
+            used |= set(aliases.values())
+            named_count += len(aliases)
         if unit_text and unit_size + len(text) > maximum:
             flush_tables()
         if unit_first is None:
@@ -337,6 +356,7 @@ def shard(catalogs: list[tuple[str, Path, str]], output: Path, *, target: int = 
         "shared_operations": len(names), "shared_operation_bytes": unique_bytes,
         "duplicate_function_rate": round(1 - len(names) / max(1, function_count), 6),
         "operation_units": len(operation_units), "table_units": len(tables),
+        "named_catalogs": sorted(named & {prefix for _, _, prefix in catalogs}), "named_operations": named_count,
         "units_rewritten": written, "outputs": outputs,
         "equivalence": "exact operation body text in one m68k_step_bind.h context; tables, order and guards unchanged",
     }

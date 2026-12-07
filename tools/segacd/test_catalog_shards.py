@@ -92,6 +92,26 @@ class CatalogShardTests(unittest.TestCase):
                               tables[start:])
             self.assertTrue(restored.startswith(table), prefix)
 
+    def test_named_catalogs_keep_every_operation_name(self):
+        result = shards.shard(self.catalogs, self.output, target=64 * 1024, named=frozenset({"fix_b"}))
+        self.assertEqual(result["named_catalogs"], ["fix_b"])
+        self.assertEqual(result["named_operations"], 2)
+        tables = self.tables()
+        for pc, body in ((0x100, BODY_X), (0x200, BODY_Z)):
+            name = shards.op_name(body)
+            self.assertIn(f"void fix_b_at_{pc:06X}(M68kStepContext *ctx){{{name}(ctx);}}\n", tables)
+            self.assertIn(f"extern void {name}(M68kStepContext *);\n", tables)
+        self.assertNotIn("void fix_a_at_", tables)
+        # The tables still name the shared operations directly.
+        self.assertIn(f"{{0x000200u,{{0}},1,5,{shards.op_name(BODY_Z)}}}", tables)
+        # Changing the named set changes the output identity.
+        self.assertFalse(self.run_shards()["reused"])
+        self.assertNotIn("void fix_b_at_", self.tables())
+
+    def test_engine_fixed_catalogs_are_named_by_default(self):
+        self.assertEqual(shards.NAMED_CATALOGS, {"segacd_bios", "segacd_main_ram", "segacd_sub",
+                                                 "segacd_boot_main", "segacd_boot_sub", "segacd_sub_patch"})
+
     def test_unchanged_inputs_are_reused_and_a_change_rewrites(self):
         first = self.run_shards()
         self.assertFalse(first["reused"])
