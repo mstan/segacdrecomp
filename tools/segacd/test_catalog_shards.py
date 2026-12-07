@@ -96,17 +96,22 @@ class CatalogShardTests(unittest.TestCase):
         result = shards.shard(self.catalogs, self.output, target=64 * 1024, named=frozenset({"fix_b"}))
         self.assertEqual(result["named_catalogs"], ["fix_b"])
         self.assertEqual(result["named_operations"], 2)
-        tables = self.tables()
+        ops = "".join(read(p) for p in self.output.glob("segacd_ops_*.c"))
         for pc, body in ((0x100, BODY_X), (0x200, BODY_Z)):
             name = shards.op_name(body)
-            self.assertIn(f"void fix_b_at_{pc:06X}(M68kStepContext *ctx){{{name}(ctx);}}\n", tables)
-            self.assertIn(f"extern void {name}(M68kStepContext *);\n", tables)
-        self.assertNotIn("void fix_a_at_", tables)
+            # The name is defined beside its operation, as an alias of it.
+            self.assertIn(f"void {name}(M68kStepContext *ctx){{\n{body}}}\n"
+                          f"SEGACD_NAMED_OPERATION(fix_b_at_{pc:06X}, {name})\n", ops)
+        self.assertEqual(ops.count(shards.NAMED_ALIAS), 1)
+        self.assertNotIn("fix_a_at_", ops)
+        tables = self.tables()
+        self.assertNotIn("fix_b_at_", tables)
         # The tables still name the shared operations directly.
         self.assertIn(f"{{0x000200u,{{0}},1,5,{shards.op_name(BODY_Z)}}}", tables)
         # Changing the named set changes the output identity.
         self.assertFalse(self.run_shards()["reused"])
-        self.assertNotIn("void fix_b_at_", self.tables())
+        ops = "".join(read(p) for p in self.output.glob("segacd_ops_*.c"))
+        self.assertNotIn("SEGACD_NAMED_OPERATION", ops)
 
     def test_engine_fixed_catalogs_are_named_by_default(self):
         self.assertEqual(shards.NAMED_CATALOGS, {"segacd_bios", "segacd_main_ram", "segacd_sub",

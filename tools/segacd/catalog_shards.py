@@ -18,10 +18,12 @@ cycles and its word counts, and the runtime keeps its module order and
 first-match lookup. Builtin entries (m68k_step_illegal/unimplemented) are kept.
 
 The engine's fixed catalogs (BIOS, Main RAM, Sub program, boot programs and
-the Sub patch) also keep every <prefix>_at_<PC> name as an external function
-that calls its shared operation, because titles may call those by name (for
-example a guarded service that falls back to the original boot operation).
-Catalogs found at run time are reached only through their tables.
+the Sub patch) also keep every <prefix>_at_<PC> name linkable, because titles
+may call those by name (for example a guarded service that falls back to the
+original boot operation). Each name is an alias of its shared operation, defined
+beside it, so it is the same function and adds no code to compile. Toolchains
+without aliases (MSVC, Apple) get a one-call function instead. Catalogs found at
+run time are reached only through their tables.
 
 Units are cut by content, not by catalog: operations are sorted by name and a
 unit ends at a content-defined boundary between a minimum and maximum size, so
@@ -53,6 +55,12 @@ OP_PREFIX = "segacd_op_"
 OP_HEX = 16
 DEFAULT_TARGET = 4 * 1024 * 1024
 # Catalogs whose per-PC operation names stay linkable (see the module comment).
+NAMED_ALIAS = ("#if defined(__GNUC__) && !defined(_MSC_VER) && !defined(__APPLE__)\n"
+               "#define SEGACD_NAMED_OPERATION(name, op) "
+               "void name(M68kStepContext *ctx) __attribute__((alias(#op)));\n"
+               "#else\n"
+               "#define SEGACD_NAMED_OPERATION(name, op) void name(M68kStepContext *ctx){op(ctx);}\n"
+               "#endif\n")
 NAMED_CATALOGS = frozenset({"segacd_bios", "segacd_main_ram", "segacd_sub",
                             "segacd_boot_main", "segacd_boot_sub", "segacd_sub_patch"})
 
@@ -256,6 +264,7 @@ def shard(catalogs: list[tuple[str, Path, str]], output: Path, *, target: int = 
     minimum, maximum = target // 2, target * 2
     bodies: dict[str, str] = {}
     function_count = function_bytes = entry_count = named_count = 0
+    names_of: dict[str, list[str]] = {}
     tables: list[tuple[str, str]] = []
     unit_text: list[str] = []
     unit_used: set[str] = set()
@@ -293,11 +302,9 @@ def shard(catalogs: list[tuple[str, Path, str]], output: Path, *, target: int = 
         entry_count += count
         text = f"/* {role} {prefix} */\n{header}{table}"
         if prefix in named:
-            # Same function under its generated name: one call to the shared
-            # operation, for callers outside the dispatch tables.
-            text += "".join(f"void {symbol}(M68kStepContext *ctx){{{aliases[symbol]}(ctx);}}\n"
-                            for symbol in sorted(aliases))
-            used |= set(aliases.values())
+            # Callers outside the dispatch tables keep the generated name.
+            for symbol, op in aliases.items():
+                names_of.setdefault(op, []).append(symbol)
             named_count += len(aliases)
         if unit_text and unit_size + len(text) > maximum:
             flush_tables()
@@ -317,7 +324,8 @@ def shard(catalogs: list[tuple[str, Path, str]], output: Path, *, target: int = 
     chunk: list[str] = []
     size = 0
     for name in names:
-        text = f"void {name}(M68kStepContext *ctx){{\n{bodies[name]}}}\n"
+        text = f"void {name}(M68kStepContext *ctx){{\n{bodies[name]}}}\n" + "".join(
+            f"SEGACD_NAMED_OPERATION({symbol}, {name})\n" for symbol in sorted(names_of.get(name, ())))
         if chunk and size + len(text) > maximum:
             units.append((chunk[0], "".join(chunk[1:])))
             chunk, size = [], 0
@@ -331,7 +339,8 @@ def shard(catalogs: list[tuple[str, Path, str]], output: Path, *, target: int = 
     if chunk:
         units.append((chunk[0], "".join(chunk[1:])))
     operation_units = [(f"segacd_ops_{first[len(OP_PREFIX):]}.c", PART_PRELUDE.replace(
-        "Generated native MC68000 operations", "Generated shared native MC68000 operations") + text)
+        "Generated native MC68000 operations", "Generated shared native MC68000 operations") +
+        (NAMED_ALIAS if "SEGACD_NAMED_OPERATION(" in text else "") + text)
         for first, text in units]
 
     written = 0
