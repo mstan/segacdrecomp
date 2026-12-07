@@ -2,7 +2,7 @@
 
 The single implementation and its checks live in the pinned Genesis engine's
 `tools/segacd` directory. `shared_media.py` imports that provider for Sega CD
-catalog generation and input validation. Run its converter, extractor and
+native module generation and input validation. Run its converter, extractor and
 media checks there. The historical interface notes below describe that same
 provider.
 

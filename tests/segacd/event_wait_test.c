@@ -1,5 +1,6 @@
-/* Real all-STOP devices/observer events: compare bounded service with the
- * qualified event interval, never skip a guest instruction or fake a grant. */
+/* Real all-STOP devices/observer events: the scheduler's slices against the
+ * exact one-instruction interleave. Never skip a guest instruction or fake a
+ * grant; device, CPU, RAM and observed events must match exactly. */
 #include "segacd_coordinator.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,8 +37,6 @@ static void pure(M68kStepContext*cpu){++cpu->state.regs.D[0];cpu->state.regs.PC=
 static const M68kStepEntry entry={0x100,{0x4e71},1,4,pure};
 static const M68kStepModule module={"event-wait",0x100,2,0,&entry,1};
 static const M68kStepModule*const modules[]={&module};
-static const uint8_t flags[]={M68K_STEP_EFFECT_REGISTER};
-static const M68kStepEffectModule effects[]={{&module,flags}};
 static void memory_operation(M68kStepContext*cpu)
 {
  uint8_t value=m68k_step_read8(cpu,0xff0000);
@@ -47,9 +46,7 @@ static void memory_operation(M68kStepContext*cpu)
 static const M68kStepEntry memory_entry={0x100,{0x4e71},1,4,memory_operation};
 static const M68kStepModule memory_module={"event-publication",0x100,2,0,&memory_entry,1};
 static const M68kStepModule*const memory_modules[]={&memory_module};
-static const uint8_t memory_flags[]={M68K_STEP_EFFECT_TRACKED_BUS};
-static const M68kStepEffectModule memory_effects[]={{&memory_module,memory_flags}};
-static void setup(int qualified,int opaque)
+static void setup(int sliced,int opaque)
 {
  opaque_observer=(unsigned)opaque;
  memset(bios,0,sizeof bios);memset(ram,0,sizeof ram);put32(bios,0xffff1800);put32(bios+4,0x100);put32(bios+30*4,0x120);
@@ -61,7 +58,8 @@ static void setup(int qualified,int opaque)
  CHECK(segacd_coordinator_init(&c,&cd,&bus,NULL));
  CHECK(m68k_step_reset(&c.cpu[1])==M68K_STEP_OK);
  c.sub_initialized=c.sub_was_running=1;c.reset_generation=cd.sub_reset_generation;
- for(unsigned n=0;n<2;++n){CHECK(segacd_coordinator_modules(&c,(SegaCDCpu)n,modules,1));c.cpu[n].state.stopped=1;c.cpu[n].state.regs.SR=0x2700;if(qualified)CHECK(segacd_coordinator_region_effects(&c,(SegaCDCpu)n,effects,1));}
+ c.slice_ticks=sliced?SEGACD_SLICE_TICKS:0u;
+ for(unsigned n=0;n<2;++n){CHECK(segacd_coordinator_modules(&c,(SegaCDCpu)n,modules,1));c.cpu[n].state.stopped=1;c.cpu[n].state.regs.SR=0x2700;}
  call_count=observation_count=event_index=0;memset(calls,0,sizeof calls);memset(observations,0,sizeof observations);
  segacd_coordinator_host_clock(&c,host,opaque?NULL:next_host);
  if(test_case==2||test_case==3){CHECK(segacd_write8(&cd,SEGACD_SUB,0xff8033,8)==SEGACD_OK);CHECK(segacd_write8(&cd,SEGACD_SUB,0xff8031,1)==SEGACD_OK);}
@@ -114,8 +112,8 @@ int main(void)
     for(unsigned n=0;n<2;++n){CHECK(!memcmp(&expected_cpu[n],&c.cpu[n].state,sizeof expected_cpu[n]));CHECK(expected_times[n]==c.time[n]);}
     CHECK(expected_time==c.device_time&&expected_remainder==c.main_remainder);CHECK(expected_count==observation_count&&!memcmp(expected_observations,observations,sizeof observations));
     if(opaque)CHECK(call_count==old_calls);
-    if(!opaque&&test_case<3)CHECK(call_count<old_calls);
-    printf("case%u opaque%u: bounded=%llu qualified=%llu exact device/CPU/RAM/events\n",test_case,opaque,(unsigned long long)old_calls,(unsigned long long)call_count);
+    if(!opaque)CHECK(call_count<=old_calls);
+    printf("case%u opaque%u: exact=%llu sliced=%llu host calls, exact device/CPU/RAM/events\n",test_case,opaque,(unsigned long long)old_calls,(unsigned long long)call_count);
    }
   }
  }
@@ -125,10 +123,9 @@ int main(void)
  /* A newly opaque observer must not inherit the previous unbounded event
   * cache. Exercise the actual public between-operation configuration path. */
  setup(1,0);CHECK(segacd_write8(&cd,SEGACD_MAIN,0xa12001,0)==SEGACD_OK);c.cpu[0].state.stopped=0;
- CHECK(segacd_coordinator_run_isolated_until(&c,100)==M68K_STEP_OK&&c.region_event_valid&&c.region_event_deadline==UINT64_MAX);
+ CHECK(segacd_coordinator_run_isolated_until(&c,100)==M68K_STEP_OK);
  call_count=0;segacd_coordinator_host_clock(&c,host,NULL);
  CHECK(segacd_coordinator_run_isolated_until(&c,500)==M68K_STEP_OK&&call_count&&calls[0]<=400);
- CHECK(segacd_coordinator_region_effects(&c,SEGACD_MAIN,NULL,0)&&!c.region_event_valid);
  /* Coalesce only redundant pre-instruction publication in a qualified run.
   * Actual bus effects and an observer already due at clock0 stay identical.
   * The ordinary step interface and opaque callbacks keep every old call. */
@@ -136,10 +133,9 @@ int main(void)
  for(unsigned step=0;step<2;++step)for(unsigned opaque=0;opaque<2;++opaque){
   uint64_t old_calls=0,old_time=0,old_count=0,old_events[16]={0};M68kStepState old_cpu;
   for(unsigned qualified=0;qualified<2;++qualified){
-   setup((int)qualified,(int)opaque);CHECK(segacd_write8(&cd,SEGACD_MAIN,0xa12001,0)==SEGACD_OK);
+   /* The step interface keeps the exact cadence in both runs. */
+   setup((int)(qualified&&!step),(int)opaque);CHECK(segacd_write8(&cd,SEGACD_MAIN,0xa12001,0)==SEGACD_OK);
    c.cpu[0].state.stopped=0;CHECK(segacd_coordinator_modules(&c,SEGACD_MAIN,memory_modules,1));
-   CHECK(segacd_coordinator_region_effects(&c,SEGACD_MAIN,qualified?memory_effects:NULL,qualified?1:0));
-   CHECK(segacd_coordinator_region_effects(&c,SEGACD_SUB,NULL,0));
    if(step){while(c.time[0]<200)CHECK(segacd_coordinator_step(&c)==M68K_STEP_OK);}
    else CHECK(segacd_coordinator_run_until(&c,200)==M68K_STEP_OK);
    CHECK(observation_count==2&&observations[0]==0&&ram[0]>0&&ram[1]==2);
@@ -148,10 +144,10 @@ int main(void)
     CHECK(!memcmp(&old_cpu,&c.cpu[0].state,sizeof old_cpu)&&old_time==c.device_time);
     CHECK(old_count==observation_count&&!memcmp(old_events,observations,sizeof old_events));
     CHECK(!memcmp(&expected_cd,&cd,sizeof cd)&&!memcmp(expected_ram,ram,sizeof ram));
-    if(step||opaque)CHECK(call_count==old_calls);else CHECK(call_count<old_calls);
-    printf("publication step%u opaque%u bounded=%llu qualified=%llu exact CPU/device/RAM/events\n",step,opaque,(unsigned long long)old_calls,(unsigned long long)call_count);
+    if(step||opaque)CHECK(call_count==old_calls);else CHECK(call_count<=old_calls);
+    printf("publication step%u opaque%u exact=%llu sliced=%llu exact CPU/device/RAM/events\n",step,opaque,(unsigned long long)old_calls,(unsigned long long)call_count);
    }
   }
  }
- puts("qualified event waits: exact timer/host/device/IRQ state, opaque fallback, step cadence, third master and faults pass");return 0;
+ puts("sliced event waits: exact timer/host/device/IRQ state, opaque observers, step cadence, third master and faults pass");return 0;
 }

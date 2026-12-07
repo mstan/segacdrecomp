@@ -70,8 +70,8 @@ int read(void *u,const char *space,uint64_t at,uint8_t *out,size_t n) {
 }
 int write(void *u,const char *space,uint64_t at,const uint8_t *in,size_t n) {
     auto& s=*(Session *)u;auto *p=region(s,space,at,n);if(!p)return 0;
-    if(!std::strcmp(space,"bios"))segacd_machine_immutable_bios(s.machine,0);
-    std::memcpy(p,in,n);return 1;
+    // Any mod byte may be code: native bodies are re-proved before reuse.
+    std::memcpy(p,in,n);segacd_native_invalidate();return 1;
 }
 int hook(void *u,const char *id){auto& s=*(Session *)u;return s.hook?s.hook(s.hook_user,id):0;}
 void finish(void *u,int committed){auto& s=*(Session *)u;if(s.finish)s.finish(s.hook_user,committed);s.busy=false;}

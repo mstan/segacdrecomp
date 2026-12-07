@@ -1,13 +1,13 @@
-/* Reusable NTSC Sega CD native-first machine. Guarded instruction catalogs
- * use the counted portable fallback for missing or changed instructions.
- * Stop-on-miss is the explicit qa-stop build selection only. */
+/* Reusable NTSC Sega CD native-first machine. Function-level native modules
+ * run only on proven live bytes; everything else uses the counted portable
+ * fallback. Stop-on-miss is the explicit qa-stop build selection only. */
 #ifndef SEGACD_NATIVE_MACHINE_H
 #define SEGACD_NATIVE_MACHINE_H
 #include "z80_native.h"
 #include "video/genesis_bus.h"
 
 typedef struct {
-    const M68kStepModule *const *main_modules,*const *sub_modules;
+    const RecompModule *const *main_modules,*const *sub_modules;
     size_t main_count,sub_count;
     void (*z80_step)(void);
 } SegaCDNativeProgram;
@@ -22,7 +22,6 @@ typedef struct {
     uint32_t pixels[GVDP_MAX_HEIGHT][GVDP_MAX_WIDTH];
     unsigned width,height,irq4,irq6;
     M68kStepResult result;
-    uint8_t immutable_bios_qualified;
     /* Emulation-thread host observers. They may queue output, never execute
      * CPUs. Audio events use absolute Sub-clock timestamps for both CPUs. */
     void (*audio_write)(void *,uint64_t,uint8_t port,uint8_t value);
@@ -30,16 +29,11 @@ typedef struct {
 } SegaCDMachine;
 
 /* Shared Genesis/Z80 ABIs currently allow one active machine per process.
- * No file/media ownership is transferred. BIOS is copied, catalogs must live
+ * No file/media ownership is transferred. BIOS is copied; native module tables must live
  * until close. Caller mounts verified media and loads persisted backup RAM. */
 int segacd_machine_init(SegaCDMachine *,const void *bios,size_t bytes,
                         const SegaCDNativeProgram *);
 void segacd_machine_close(SegaCDMachine *);
-/* Qualify only when every installed host/media/audio/video callback preserves
- * the guest-read-only BIOS. Proofs exist only during run_frame; raw host writes,
- * restore and callback replacement between frames always get fresh guards.
- * Generic machines default OFF; ordinary single-step remains guarded. */
-int segacd_machine_immutable_bios(SegaCDMachine *,int enabled);
 void segacd_machine_pad(SegaCDMachine *,unsigned port,uint16_t buttons);
 M68kStepResult segacd_machine_step(SegaCDMachine *);
 M68kStepResult segacd_machine_run_frame(SegaCDMachine *);

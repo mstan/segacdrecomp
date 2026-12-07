@@ -133,6 +133,8 @@ static int dump_state(const char *directory)
 static void debug_write_log(void *user,const char *space,uint32_t offset,const uint8_t *bytes,size_t size)
 {
     const SegaCDMachine*m=user;
+    /* A poke may change code in any space, ROM included: re-prove native code. */
+    segacd_native_invalidate();
     printf("QA write frame=%llu space=%s offset=%X bytes=",(unsigned long long)m->frames,space,offset);
     for(size_t i=0;i<size;++i)printf("%02X",bytes[i]);
     putchar('\n');fflush(stdout);
@@ -262,7 +264,6 @@ int main(int argc,char **argv)
     if(!GENESIS_LLE_BUILD) {
         segacd_bios_services_install(&machine.coordinator,bios,sizeof bios);
         if(title->install_services)title->install_services(&machine,image);
-        if(title->qualify_regions)title->qualify_regions(&machine);
     }
     SegaCDNativeAudio*audio=segacd_native_audio_create(1);
     if(!audio){fprintf(stderr,"Audio initialization failed\n");segacd_machine_close(&machine);segacd_image_close(image);SDL_Quit();return 2;}
@@ -308,14 +309,6 @@ int main(int argc,char **argv)
     GenesisPersistWriter *backup_writer=genesis_persist_create(backup_path,persisted,
         sizeof persisted,segacd_atomic_file_store);
     segacd_app_record_start(title,bios,image?segacd_image_sha256(image):NULL,persisted,settings_path);
-#ifndef SEGACD_IMMUTABLE_CODE
-#define SEGACD_IMMUTABLE_CODE 1
-#endif
-    /* Capture the final host callbacks, as on an unmodded start. Only the
-     * original BIOS may qualify; a trusted mod's writes never become a new
-     * immutable baseline. The original input buffer remains read-only. */
-    (void)segacd_machine_immutable_bios(&machine,
-        SEGACD_IMMUTABLE_CODE&&!memcmp(machine.devices.bios,bios,sizeof bios));
     int quit=0,paused=0,exit_code=0;
     while(!quit&&(!frame_limit||machine.frames<frame_limit)) {
         if(backup_writer&&!genesis_persist_poll(backup_writer)) {
@@ -385,17 +378,26 @@ int main(int argc,char **argv)
     }
     SegaCDNativeAudioStats stats;segacd_native_audio_get_stats(audio,&stats);
     for(unsigned cpu=0;cpu<2;++cpu) {
-        long double total=(long double)machine.coordinator.native_steps[cpu]+
-                          (long double)machine.coordinator.floor_steps[cpu];
-        double share=total>0?(double)(100.0L*machine.coordinator.native_steps[cpu]/total):0;
+        /* Instructions retired natively versus on the counted floor; every
+         * floor instruction is a top-level dispatch the modules did not own. */
+        const SegaCDNativeCpu *n=&machine.coordinator.native[cpu];
+        long double total=(long double)n->stats.native_instructions+(long double)n->stats.floor_instructions;
+        double share=total>0?(double)(100.0L*n->stats.native_instructions/total):0;
         printf("CPU %s native=%llu interpreted=%llu missed=%llu nativeDispatchShare=%.2f%% lastPC=%06X\n",
             cpu?"sub68000":"main68000",
-            (unsigned long long)machine.coordinator.native_steps[cpu],
-            (unsigned long long)machine.coordinator.floor_steps[cpu],
-            (unsigned long long)machine.coordinator.misses[cpu].total,
+            (unsigned long long)n->stats.native_instructions,
+            (unsigned long long)n->stats.floor_instructions,
+            (unsigned long long)n->stats.floor_instructions,
             share,
             machine.coordinator.cpu[cpu].state.regs.PC);
-        segacd_miss_report(stdout,cpu?"sub68000":"main68000",&machine.coordinator.misses[cpu]);
+#if SEGACD_NATIVE_LEDGER_ENABLED
+        for(size_t i=0;i<n->ledger_used;++i)
+            printf("CPU %s missed_site=%06X count=%u bytes=%016llx\n",cpu?"sub68000":"main68000",
+                n->ledger[i].pc,n->ledger[i].count,(unsigned long long)n->ledger[i].fingerprint);
+        if(n->ledger_dropped)
+            printf("CPU %s additional_misses_unlisted=%llu retained_site_limit=%u\n",cpu?"sub68000":"main68000",
+                (unsigned long long)n->ledger_dropped,(unsigned)SEGACD_NATIVE_LEDGER);
+#endif
     }
     long double z80_total=(long double)machine.z80.native_steps+machine.z80.interpreted_steps;
     double z80_share=z80_total>0?(double)(100.0L*machine.z80.native_steps/z80_total):0;
@@ -436,39 +438,25 @@ int main(int argc,char **argv)
         printf("Raster captured=%llu composed=%llu eager=%llu retainedBytes=%zu deferred=%d\n",
             (unsigned long long)video_stats.captured_rows,(unsigned long long)video_stats.composed_rows,
             (unsigned long long)video_stats.eager_rows,video_stats.retained_bytes,video_stats.deferred);
-    printf("Catalog lookup hits=%llu/%llu descriptorSearches=%llu/%llu bytes=%zu\n",
-        (unsigned long long)machine.coordinator.catalog_lookup[0].hits,
-        (unsigned long long)machine.coordinator.catalog_lookup[1].hits,
-        (unsigned long long)machine.coordinator.catalog_lookup[0].descriptor_searches,
-        (unsigned long long)machine.coordinator.catalog_lookup[1].descriptor_searches,
-        sizeof machine.coordinator.catalog_lookup);
-    printf("Event service regionAdvances=%llu\n",(unsigned long long)machine.coordinator.region_device_advances);
-    printf("Immutable code lease reuses=%llu\n",(unsigned long long)(machine.coordinator.code_reuses_retired+machine.coordinator.catalog_lookup[0].code_reuses+machine.coordinator.catalog_lookup[1].code_reuses));
-    printf("Native regions runs=%llu Main=%llu Sub=%llu\n",
-        (unsigned long long)machine.coordinator.region_runs,
-        (unsigned long long)machine.coordinator.region_instructions[0],
-        (unsigned long long)machine.coordinator.region_instructions[1]);
-    printf("Register spans Main=%llu/%llu Sub=%llu/%llu\n",
-        (unsigned long long)machine.coordinator.span_runs[0],(unsigned long long)machine.coordinator.span_instructions[0],
-        (unsigned long long)machine.coordinator.span_runs[1],(unsigned long long)machine.coordinator.span_instructions[1]);
-    printf("Owned RMW Main=%llu Sub=%llu\n",
-        (unsigned long long)machine.coordinator.cpu[0].owned_rmw_grants,
-        (unsigned long long)machine.coordinator.cpu[1].owned_rmw_grants);
-    printf("Flow spans Main=%llu/%llu Sub=%llu/%llu\n",
-        (unsigned long long)machine.coordinator.flow_runs[0],(unsigned long long)machine.coordinator.flow_instructions[0],
-        (unsigned long long)machine.coordinator.flow_runs[1],(unsigned long long)machine.coordinator.flow_instructions[1]);
-    printf("Owned data regions Main=%llu Sub=%llu\n",
-        (unsigned long long)machine.coordinator.data_resolutions[0],
-        (unsigned long long)machine.coordinator.data_resolutions[1]);
-    printf("Catalog PC index visited=%zu/%zu bytes=%zu/%zu\n",
-        machine.coordinator.catalog_index[0]?machine.coordinator.catalog_index[0]->visited:0,
-        machine.coordinator.catalog_index[1]?machine.coordinator.catalog_index[1]->visited:0,
-        machine.coordinator.catalog_index[0]?machine.coordinator.catalog_index[0]->bytes:0,
-        machine.coordinator.catalog_index[1]?machine.coordinator.catalog_index[1]->bytes:0);
+    for(unsigned n=0;n<2;++n) {
+        const SegaCDNativeStats *s=&machine.coordinator.native[n].stats;
+        uint64_t total=s->native_instructions+s->floor_instructions;
+        printf("Native %s instructions native=%llu floor=%llu share=%.4f entries=%llu dispatches=%llu abandons=%llu proofs=%llu/%llu exceptions=%llu interrupts=%llu slices=%llu overlays=%llu\n",
+            n?"Sub":"Main",(unsigned long long)s->native_instructions,(unsigned long long)s->floor_instructions,
+            total?(double)s->native_instructions/(double)total:0.0,(unsigned long long)s->native_entries,
+            (unsigned long long)s->dispatches,(unsigned long long)s->abandons,
+            (unsigned long long)(s->proofs-s->proof_failures),(unsigned long long)s->proofs,
+            (unsigned long long)s->exceptions,(unsigned long long)s->interrupts,(unsigned long long)s->slices,
+            (unsigned long long)machine.coordinator.overlay_steps[n]);
+    }
+    printf("Native code epochs=%llu\n",(unsigned long long)g_segacd_code_epoch);
     printf("Sega CD frames=%llu Subclock=%llu nativeMain=%llu nativeSub=%llu nativeZ80=%llu floor=%llu/%llu audioFaults=%u audioOutput=%llu\n",
         (unsigned long long)machine.frames,(unsigned long long)machine.coordinator.device_time,
-        (unsigned long long)machine.coordinator.native_steps[0],(unsigned long long)machine.coordinator.native_steps[1],
-        (unsigned long long)machine.z80.retired,(unsigned long long)machine.coordinator.floor_steps[0],(unsigned long long)machine.coordinator.floor_steps[1],stats.faults,(unsigned long long)stats.output_frames);
+        (unsigned long long)machine.coordinator.native[0].stats.native_instructions,
+        (unsigned long long)machine.coordinator.native[1].stats.native_instructions,
+        (unsigned long long)machine.z80.retired,
+        (unsigned long long)machine.coordinator.native[0].stats.floor_instructions,
+        (unsigned long long)machine.coordinator.native[1].stats.floor_instructions,stats.faults,(unsigned long long)stats.output_frames);
     printf("Audio events=%llu applied=%llu deferred=%llu underflows=%llu overflows=%llu backwards=%llu FM=%llu PSG=%llu\n",
         (unsigned long long)stats.queued_events,(unsigned long long)stats.applied_events,
         (unsigned long long)stats.deferred_events,(unsigned long long)stats.mix_underflows,

@@ -1,14 +1,13 @@
-/* Independent architectural expectations plus AOT/floor loop comparison.
- * This is not a claim that every opcode/timing/bus phase is qualified. */
+/* Independent architectural expectations for the counted floor (the native
+ * module comparison lives in native_module_test.c). This is not a claim that
+ * every opcode/timing/bus phase is qualified. */
 #include "m68k_floor.h"
-#include "fixture_a.h"
-#include "fixture_b.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"line %u: %s\n",(unsigned)__LINE__,#x);exit(1);}}while(0)
 typedef struct {uint8_t bytes[0x2000];unsigned waits,ready,first_reads;unsigned events;uint8_t event_op[16];uint32_t event_addr[16];} Memory;
-static Memory ma,mb;
+static Memory ma;
 static void event(Memory*m,uint8_t op,uint32_t a){if(a>=0x600&&a<0x800){if(m->events<16){m->event_op[m->events]=op;m->event_addr[m->events]=a;}++m->events;}}
 static M68kStepBusResult read8(void*u,uint32_t a,uint8_t*v){Memory*m=u;event(m,1,a);if(a==0x600 && !m->ready)return M68K_BUS_WAIT;if(a==0x5FE)++m->first_reads;if(a>=sizeof m->bytes)return M68K_BUS_FAULT;*v=m->bytes[a];return M68K_BUS_OK;}
 static M68kStepBusResult read16(void*u,uint32_t a,uint16_t*v)
@@ -26,27 +25,15 @@ static void prepare(M68kStepContext*c,Memory*m)
     M68kStepBus bus={read8,read16,write8,write16,read16,wait_bus,0,0};m68k_step_init(c,&bus,m);
     c->state.regs.PC=0x1000;c->state.regs.A[7]=0x800;c->state.regs.SR=0x2000;
 }
-static void load(Memory*m,const char*path){FILE*f=fopen(path,"rb");CHECK(f && fread(m->bytes+0x1000,1,32,f)==32 && !fclose(f));}
 static void words(M68kStepContext*c,const uint16_t*values,unsigned count)
 {
     c->state.regs.PC=0x1000;c->state.stopped=0;
     for(unsigned n=0;n<count;++n)m68k_step_write16(c,0x1000+n*2u,values[n]);
 }
 static void step(M68kStepContext*c){CHECK(segacd_m68k_floor_step(c)==M68K_STEP_OK);}
-int main(int argc,char**argv)
+int main(void)
 {
-    CHECK(argc==3);M68kStepContext a,b;
-    for(unsigned variant=0;variant<2;++variant) {
-        prepare(&a,&ma);prepare(&b,&mb);load(&ma,argv[variant+1]);load(&mb,argv[variant+1]);
-        CHECK(variant?fixture_b_bind_image(ma.bytes+0x1000,32):fixture_a_bind_image(ma.bytes+0x1000,32));
-        const M68kStepModule*module=variant?&fixture_b_module:&fixture_a_module;
-        for(unsigned n=0;!a.state.stopped && n<40;++n) {
-            CHECK(m68k_step_module_execute(&a,module)==M68K_STEP_OK);step(&b);
-            CHECK(!memcmp(&a.state,&b.state,sizeof a.state));CHECK(!memcmp(ma.bytes,mb.bytes,sizeof ma.bytes));
-        }
-        CHECK(a.state.stopped && a.state.regs.D[1]==(variant?5u:3u) && a.state.regs.A[7]==0x800);
-        CHECK(a.state.instructions==(variant?27u:17u) && a.state.cycles==(variant?266u:162u));
-    }
+    M68kStepContext a;
     /* MOVEP's sparse bus order, signed displacement, odd-address legality,
      * word upper-half preservation and unchanged flags are architectural
      * expectations, independent of the emitted native operation. */

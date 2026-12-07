@@ -19,7 +19,7 @@ typedef struct SegaCDOriginalSource {
 typedef struct {
     const SegaCDProgramImageBinding *image;
     const SegaCDOriginalSource *source;
-    const M68kStepModule *module;
+    uint32_t base;
     unsigned cpu;
 } SegaCDOriginalBinding;
 
@@ -28,12 +28,13 @@ extern "C" {
 #endif
 /* Only original-input-derived images are registered. A diagnostic RAM capture
  * is provenance, never a required player file or an unbound native module. */
+/* Qualify every original-derived image against the player's inputs and
+ * register disc images for mods; program carries the native registry. */
 int segacd_program_bind_original(const SegaCDOriginalBinding *,size_t,
-    const uint8_t *bios,size_t,SegaCDImage *,void (*z80_step)(void));
+    const uint8_t *bios,size_t,SegaCDImage *,const SegaCDNativeProgram *program);
 const SegaCDNativeProgram *segacd_program_bound(void);
 int segacd_app_bind_original(const uint8_t *,size_t,SegaCDImage *);
 const SegaCDNativeProgram *segacd_app_program(void);
-void segacd_app_qualify_regions(SegaCDMachine *);
 #ifdef __cplusplus
 }
 #endif

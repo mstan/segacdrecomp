@@ -8,12 +8,12 @@ except ImportError:
     from shared_media import sgcd_owned_extract
 
 
-def write_runtime_sources(output, records, images, inventory, disc, z80):
+def write_runtime_sources(output, images, inventory, disc, z80_header, z80_symbol):
     with disc.open('rb') as stream:
         header=sgcd_owned_extract.HEADER.unpack(stream.read(sgcd_owned_extract.HEADER.size))
     first_lba,payload_offset=header[5],header[7]
     lines=['/* Generated source extents and identities only; no original bytes. */',
-           '#include "original_inputs.h"','#include "segacd_native_bindings.h"']
+           '#include "original_inputs.h"']
     nodes={}
 
     def emit(source):
@@ -60,20 +60,21 @@ def write_runtime_sources(output, records, images, inventory, disc, z80):
             f',{segments},{segment_count}'+'};')
         return node
 
-    rows=[];by_prefix={row['prefix']:row for row in images}
-    for index,record in enumerate(records):
-        row=by_prefix[record['prefix']]
-        if record['source_sha256']!=row['source']['sha256'] or record['cpu']!=row['cpu']:
-            raise ValueError('Catalog source identity differs: '+record['prefix'])
-        source=emit(row['source']);prefix=record['prefix']
-        lines.append(f'extern const M68kStepModule {prefix}_module;')
-        rows.append(f'{{&segacd_program_bindings[{index}],&{source},&{prefix}_module,'+
+    identities=[];rows=[]
+    for index,row in enumerate(images):
+        source=row['source'];prefix=row['prefix']
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',prefix):raise ValueError('Invalid image name '+prefix)
+        if row['cpu'] not in ('MAIN','SUB'):raise ValueError('Invalid image CPU '+prefix)
+        size=int(str(source['bytes']),0);digest=source['sha256']
+        if not re.fullmatch(r'[0-9a-f]{64}',digest):raise ValueError('Invalid image identity '+prefix)
+        identities.append(f'  {{"{prefix}",{size},"{digest}"}},')
+        node=emit(source)
+        rows.append(f'{{&segacd_program_bindings[{index}],&{node},0x{int(str(row["load_base"]),0):06X}u,'+
                     ('0' if row['cpu']=='MAIN' else '1')+'}')
+    lines[2:2]=['static const SegaCDProgramImageBinding segacd_program_bindings[]={',*identities,'};']
     lines.append('static const SegaCDOriginalBinding segacd_original_bindings[]={'+','.join(rows)+'};')
-    z80_header=Path(z80['generated']['header']['path']).name
-    z80_symbol=z80.get('step_symbol',Path(z80_header).stem)
     if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',z80_symbol):raise ValueError('Invalid Z80 step symbol')
-    lines+=[f'#include "{z80_header}"',
+    lines+=[f'#include "{Path(z80_header).name}"',
             f'static void (*const segacd_catalog_z80_step)(void)={z80_symbol};']
     path=output/'segacd_app_catalog.h'
     text='\n'.join(lines)+'\n'

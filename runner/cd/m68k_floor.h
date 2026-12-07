@@ -5,4 +5,7 @@
 #define SEGACD_M68K_FLOOR_H
 #include "m68k_step.h"
 M68kStepResult segacd_m68k_floor_step(M68kStepContext *);
+/* The same semantics as an operation callback: an instruction overlay that
+ * declines its replacement runs the original instruction at its PC. */
+void segacd_m68k_floor_operation(M68kStepContext *);
 #endif

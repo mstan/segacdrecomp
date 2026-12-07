@@ -1,34 +1,30 @@
-#!/usr/bin/env python3
-"""Regenerate guarded native catalogs from qualified owned BIOS/disc inputs.
+"""Owned-input recipe services for native module generation.
 
-Recipes contain addresses, input identities and deterministic diagnostic probe
-procedures, never copied game instruction bytes. Diagnostic discovery is an
-explicit build step; the player app uses native-first counted fallback.
+Loads the title recipe (addresses, input identities and deterministic
+diagnostic probe procedures, never game bytes), runs its capture profiles,
+resolves each recipe image from the owned BIOS, disc or a capture, and builds
+the Z80 flat-step program stages. Used by native_modules.py.
 """
 from __future__ import annotations
 
-import argparse
 import gzip
 import hashlib
 import json
 import os
 from pathlib import Path, PureWindowsPath
 import re
-import struct
 import shutil
+import struct
 import subprocess
-import sys
 
 try:
-    from . import m68k_catalog, native_catalog_build, z80_native_generate, z80_reachable, runtime_sources
+    from . import owned_inputs, z80_native_generate, z80_reachable
     from .shared_media import sgcd_owned_extract
 except ImportError:
-    import m68k_catalog
-    import native_catalog_build
+    import owned_inputs
     from shared_media import sgcd_owned_extract
     import z80_native_generate
     import z80_reachable
-    import runtime_sources
 
 
 class RecipeError(ValueError):
@@ -37,7 +33,7 @@ class RecipeError(ValueError):
 
 def load_recipe(path: Path) -> dict:
     if path.suffix.lower() != ".gz":
-        return native_catalog_build.load_json(path)
+        return owned_inputs.load_json(path)
     try:
         with gzip.open(path, "rb") as stream:
             data = stream.read(128 * 1024 * 1024 + 1)
@@ -51,11 +47,6 @@ def load_recipe(path: Path) -> dict:
     return result
 
 
-BASE_PREFIXES = {
-    "segacd_bios", "segacd_main_ram", "segacd_sub", "segacd_boot_main",
-    "segacd_boot_sub", "segacd_sub_patch",
-}
-IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,95}\Z")
 PROFILE_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\Z")
 
 
@@ -94,45 +85,6 @@ def integer(value) -> int:
         raise RecipeError(f"invalid integer: {value!r}") from error
 
 
-def decode_roots(row: dict, image_size: int) -> list[int]:
-    base = integer(row["load_base"])
-    encoding, values = row.get("roots_encoding"), row.get("roots")
-    if not isinstance(values, list):
-        raise RecipeError("roots must be an array")
-    roots = set()
-    if encoding == "ranges":
-        for item in values:
-            if not isinstance(item, list) or len(item) != 3:
-                raise RecipeError("root ranges must contain start, end, step")
-            start, end, step = map(integer, item)
-            if step != 2 or start >= end or start < base or end > base + image_size or start & 1 or end & 1:
-                raise RecipeError("invalid/oversized word-address root range")
-            roots.update(range(start, end, step))
-    elif encoding == "pc_list":
-        roots = {integer(value) for value in values}
-    else:
-        raise RecipeError(f"unknown root encoding {encoding!r}")
-    if (not roots or len(roots) != integer(row["required_entries"]) or
-            any(pc & 1 or pc < base or pc + 2 > base + image_size for pc in roots)):
-        raise RecipeError(f"invalid/incomplete roots for {row.get('prefix')}")
-    return sorted(roots)
-
-
-def guard_records(module: Path) -> dict[int, tuple[tuple[int, ...], int]]:
-    return m68k_catalog.module_guard_records(module)
-
-
-def guard_digest(records: dict[int, tuple[tuple[int, ...], int]], roots: list[int]) -> str:
-    digest = hashlib.sha256()
-    for pc in roots:
-        if pc not in records:
-            raise RecipeError(f"required guarded entry {pc:06X} is absent")
-        words, cycles = records[pc]
-        digest.update(struct.pack(">IHH", pc, len(words), cycles))
-        digest.update(struct.pack(">" + "H" * len(words), *words))
-    return digest.hexdigest()
-
-
 def host_environment(root: Path) -> dict[str, str]:
     root = root.resolve()
     if PureWindowsPath(str(root)).drive.casefold() == "c:":
@@ -156,9 +108,9 @@ def capture_profiles(recipe: dict, root: Path, probe: Path, bios: Path, disc: Pa
     if not isinstance(profiles, list):
         raise RecipeError("capture_profiles must be an ordered array")
     root.mkdir(parents=True, exist_ok=True)
-    bios_sha = native_catalog_build.sha256_file(bios)
-    disc_sha = native_catalog_build.sha256_file(disc)
-    probe_sha = native_catalog_build.sha256_file(probe)
+    bios_sha = owned_inputs.sha256_file(bios)
+    disc_sha = owned_inputs.sha256_file(disc)
+    probe_sha = owned_inputs.sha256_file(probe)
     completed = dict(prior_profiles or {})
     for profile in profiles:
         name = profile["id"]
@@ -185,7 +137,7 @@ def capture_profiles(recipe: dict, root: Path, probe: Path, bios: Path, disc: Pa
                  "input_backup_sha256": sha(backup), "bios_sha256": bios_sha,
                  "disc_sha256": disc_sha, "probe_sha256": probe_sha}
         if output.exists() and resume:
-            previous = native_catalog_build.load_json(output / "capture-provenance.json")
+            previous = owned_inputs.load_json(output / "capture-provenance.json")
             # Producer identity is historical provenance. Reusing a captured
             # image requires the same original inputs/procedure and intact
             # artifacts; fixed image/guard pins separately qualify its code.
@@ -196,7 +148,7 @@ def capture_profiles(recipe: dict, root: Path, probe: Path, bios: Path, disc: Pa
                 raise RecipeError(f"existing capture profile has no artifact inventory: {name}")
             for artifact in artifacts:
                 path = relative_path(output, artifact["path"])
-                if native_catalog_build.sha256_file(path) != artifact["sha256"]:
+                if owned_inputs.sha256_file(path) != artifact["sha256"]:
                     raise RecipeError(f"existing capture artifact was changed: {path}")
             completed[name] = previous
             continue
@@ -229,7 +181,7 @@ def capture_profiles(recipe: dict, root: Path, probe: Path, bios: Path, disc: Pa
         completed[name] = {**stamp, "command": command,
                            "environment": {key: value for key, value in env.items() if key.startswith("SEGACD_PROBE_")},
                            "artifacts": [{"path": path.relative_to(output).as_posix(),
-                                          "sha256": native_catalog_build.sha256_file(path)}
+                                          "sha256": owned_inputs.sha256_file(path)}
                                          for path in sorted(output.rglob("*")) if path.is_file()]}
         (output / "capture-provenance.json").write_text(json.dumps(completed[name], indent=2) + "\n")
     return completed
@@ -247,7 +199,7 @@ def source_image(source: dict, bios: Path, disc: Path, extracted: Path,
         setup_source, store_source = source["setup_source"], source["store_source"]
         template_source = source["vector_template_source"]
         for item in (setup_source, store_source, template_source):
-            if item.get("kind") != "owned_file" or item.get("file_sha256") != native_catalog_build.BIOS_SHA256:
+            if item.get("kind") != "owned_file" or item.get("file_sha256") != owned_inputs.BIOS_SHA256:
                 raise RecipeError("BIOS vector derivation requires the qualified owned BIOS")
         setup = source_image(setup_source, bios, disc, extracted, inventory, captures)
         store = source_image(store_source, bios, disc, extracted, inventory, captures)
@@ -274,7 +226,7 @@ def source_image(source: dict, bios: Path, disc: Path, extracted: Path,
         if any(item.get("kind") != "owned_file" for item in (target_source, loader_source, template_source)):
             raise RecipeError("header vector requires owned header, loader and BIOS template sources")
         if (template_source.get("mapping") != "direct-BIOS" and
-                template_source.get("file_sha256") != native_catalog_build.BIOS_SHA256):
+                template_source.get("file_sha256") != owned_inputs.BIOS_SHA256):
             raise RecipeError("header vector template must come from the qualified BIOS")
         template = source_image(template_source, bios, disc, extracted, inventory, captures)
         target = source_image(target_source, bios, disc, extracted, inventory, captures)
@@ -297,7 +249,7 @@ def source_image(source: dict, bios: Path, disc: Path, extracted: Path,
         if writer_source.get("kind") != "owned_file" or template_source.get("kind") != "owned_file":
             raise RecipeError("vector derivation requires owned writer and BIOS template sources")
         if (template_source.get("mapping") != "direct-BIOS" and
-                template_source.get("file_sha256") != native_catalog_build.BIOS_SHA256):
+                template_source.get("file_sha256") != owned_inputs.BIOS_SHA256):
             raise RecipeError("vector template must come from the qualified owned BIOS")
         writer = source_image(writer_source, bios, disc, extracted, inventory, captures)
         template = source_image(template_source, bios, disc, extracted, inventory, captures)
@@ -319,7 +271,7 @@ def source_image(source: dict, bios: Path, disc: Path, extracted: Path,
         return image
     if kind == "owned_file":
         if (source.get("mapping") == "direct-BIOS" or
-                source.get("file_sha256") == native_catalog_build.BIOS_SHA256):
+                source.get("file_sha256") == owned_inputs.BIOS_SHA256):
             path = bios
         elif source.get("segments"):
             path = disc
@@ -394,143 +346,14 @@ def cleanup_generator_refresh(staging: Path, destination: Path):
     shutil.rmtree(staging)
 
 
-def generate_image(row: dict, image: bytes, output: Path, generator: Path,
-                   environment: dict[str, str], resume: bool = False,
-                   refresh_generator: bool = False) -> dict:
-    cpu, prefix, base = row["cpu"], row["prefix"], integer(row["load_base"])
-    if cpu not in {"MAIN", "SUB"} or not IDENTIFIER.fullmatch(prefix):
-        raise RecipeError("invalid native image CPU/prefix")
-    if base < 0 or base & 1 or base + len(image) > 0x1000000:
-        raise RecipeError("mapped image lies outside word-aligned 24-bit address space")
-    roots = decode_roots(row, len(image))
-    roots_sha = sha("".join(f"0x{pc:06X}\n" for pc in roots).encode("ascii"))
-    if output.exists() and resume:
-        old = native_catalog_build.load_json(output / "generation-provenance.json")
-        if (old.get("source_sha256") != sha(image) or old.get("cpu") != cpu or
-                old.get("prefix") != prefix or old.get("required_entries") != len(roots) or
-                old.get("load_base") != base or old.get("roots_sha256") != roots_sha or
-                old.get("required_guard_sha256") != row["guard_sha256"].lower()):
-            raise RecipeError(f"existing generated input identity differs: {prefix}")
-        files = old.get("catalog_files", [])
-        expected = {path.resolve() for path in native_catalog_build._expected_catalog_files(cpu, output / "catalog", prefix)}
-        if (output / 'catalog' / f'{prefix}_code.map').exists():
-            expected.add((output / 'catalog' / f'{prefix}_code.map').resolve())
-        if {relative_path(output / "catalog", item["path"]) for item in files} != expected:
-            raise RecipeError(f"existing generated file inventory is incomplete: {prefix}")
-        for item in files:
-            path = relative_path(output / "catalog", item["path"])
-            if native_catalog_build.sha256_file(path) != item["sha256"]:
-                raise RecipeError(f"existing generated source was changed: {path}")
-        if guard_digest(guard_records(output / "catalog" / f"{prefix}_module.c"), roots) != row["guard_sha256"].lower():
-            raise RecipeError(f"existing required guard semantics differ: {prefix}")
-        if old.get('generator_sha256') != native_catalog_build.sha256_file(generator) or refresh_generator:
-            if not refresh_generator:
-                raise RecipeError('existing generator changed; use --refresh-generator after reviewing its change')
-            # Regenerate beside the retained build. Publish changed files only,
-            # so unchanged large native operation units keep their build cache.
-            staging = output.with_name(output.name + '-generator-refresh')
-            fresh = generate_image(row, image, staging, generator, environment)
-            for path in (staging / 'catalog').iterdir():
-                destination = output / 'catalog' / path.name
-                if not destination.exists() or destination.read_bytes() != path.read_bytes():
-                    shutil.copyfile(path, destination)
-            fresh['catalog'] = str(output / 'catalog')
-            fresh['refresh_from_generator_sha256'] = old.get('generator_sha256')
-            (output / 'generation-provenance.json').write_text(json.dumps(fresh, indent=2) + '\n')
-            cleanup_generator_refresh(staging, output)
-            return fresh
-        return old
-    output.mkdir(parents=True, exist_ok=False)
-    image_path, roots_path = output / "owned-image.bin", output / "roots.txt"
-    image_path.write_bytes(image)
-    roots_path.write_text("".join(f"0x{pc:06X}\n" for pc in roots), encoding="ascii")
-    catalog = output / "catalog"
-    catalog.mkdir()
-    command = [str(generator), str(image_path), str(catalog), prefix, hex(base),
-               "--entries-file", str(roots_path)]
-    with (output / "generator.log").open("wb") as log:
-        subprocess.run(command, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)
-    rows = m68k_catalog.read_coverage(catalog / f"{prefix}_coverage.csv")
-    failures = m68k_catalog.validate_coverage_rows(image, base, rows)
-    audit = m68k_catalog.audit_module(image, base, catalog / f"{prefix}_module.c", rows, prefix)
-    if failures or audit["failures"] or any(row["kind"] == "unsupported" for row in rows):
-        raise RecipeError(f"generated catalog audit failed: {prefix}")
-    records = guard_records(catalog / f"{prefix}_module.c")
-    digest = guard_digest(records, roots)
-    if digest != row["guard_sha256"].lower():
-        raise RecipeError(f"qualified guard semantics changed: {prefix} ({digest})")
-    result = {"cpu": cpu, "prefix": prefix, "catalog": str(catalog),
-              "load_base": base, "roots_sha256": roots_sha,
-              "source_sha256": sha(image), "required_entries": len(roots),
-              "required_guard_sha256": digest, "emitted_entries": len(records),
-              "additional_graph_entries": len(records) - len(roots), "command": command,
-              "generator_sha256": native_catalog_build.sha256_file(generator),
-              "catalog_files": [{"path": path.name, "sha256": native_catalog_build.sha256_file(path)}
-                                for path in sorted(native_catalog_build._expected_catalog_files(cpu, catalog, prefix) |
-                                    ({catalog / f'{prefix}_code.map'} if (catalog / f'{prefix}_code.map').exists() else set()))]}
-    (output / "generation-provenance.json").write_text(json.dumps(result, indent=2) + "\n")
-    return result
-
-
-def write_bundle(output: Path, records: list[dict], z80: dict) -> dict:
-    """Write the source-only bundle consumed by native_catalog_build.py."""
-    c_path = Path(z80["generated"]["c"]["path"]).resolve(strict=True)
-    header = Path(z80["generated"]["header"]["path"]).resolve(strict=True)
-    if c_path.parent != header.parent:
-        raise RecipeError("Z80 C/header must share a generated directory")
-    for path, item in ((c_path, z80["generated"]["c"]), (header, z80["generated"]["header"])):
-        if native_catalog_build.sha256_file(path) != item["sha256"]:
-            raise RecipeError(f"Z80 generated source changed after its audit: {path}")
-    base, overlays, base_files, overlay_files = [], [], [], []
-    bindings = ['/* Generated input identities and bind functions; no program bytes. */',
-                '#include "program_inputs.h"']
-    binding_rows = []
-    runtime_images = output / 'runtime-images'
-    runtime_images.mkdir(exist_ok=True)
-    for row in records:
-        cpu, prefix, directory = row["cpu"], row["prefix"], Path(row["catalog"])
-        is_base = prefix in BASE_PREFIXES
-        (base if is_base else overlays).append(f"{cpu}|{directory.as_posix()}|{prefix}")
-        bindings.append(f'int {prefix}_bind_image(const uint8_t *,size_t);')
-        image = directory.parent / 'owned-image.bin'
-        if native_catalog_build.sha256_file(image) != row['source_sha256']:
-            raise RecipeError('program binding source image changed: ' + prefix)
-        destination = runtime_images / (prefix + '.bin')
-        if not destination.exists() or native_catalog_build.sha256_file(destination) != row['source_sha256']:
-            shutil.copyfile(image, destination)
-        binding_rows.append(f'  {{"{prefix}",{image.stat().st_size},"{row["source_sha256"]}",{prefix}_bind_image}},')
-        file_list = base_files if is_base else overlay_files
-        for path in sorted(native_catalog_build._expected_catalog_files(cpu, directory, prefix)):
-            file_list.append({"Path": str(path.resolve(strict=True)),
-                              "Sha256": native_catalog_build.sha256_file(path),
-                              "Role": "base-catalog" if is_base else "overlay-catalog"})
-    base.append(f"Z80|{c_path.parent.as_posix()}|sonic_cd_z80_step")
-    for path in (c_path, header):
-        base_files.append({"Path": str(path), "Sha256": native_catalog_build.sha256_file(path),
-                           "Role": "base-catalog"})
-    base_path, overlay_path = output / "base-catalogs.txt", output / "append-overlays.txt"
-    base_path.write_text("\n".join(base) + "\n", encoding="utf-8")
-    overlay_path.write_text("\n".join(overlays) + "\n", encoding="utf-8")
-    manifest = output / "catalog-manifest.json"
-    bindings += ['static const SegaCDProgramImageBinding segacd_program_bindings[]={', *binding_rows, '};']
-    (output / 'segacd_native_bindings.h').write_text('\n'.join(bindings) + '\n', encoding='utf-8')
-    manifest.write_text(json.dumps({"schema": "SegaCDOwnedNativeCatalogBundle1",
-                                   "base_catalogs": base_files, "overlay_catalogs": overlay_files,
-                                   "archives": [], "generation_provenance": "generation-provenance.json"},
-                                  indent=2) + "\n", encoding="utf-8")
-    bundle = native_catalog_build.validate_catalog_bundle(manifest, base_path, overlay_path)
-    return {"manifest": str(manifest), "base_catalogs": str(base_path), "append_overlays": str(overlay_path),
-            "catalog_count": len(bundle["catalogs"]), "source_file_count": len(base_files) + len(overlay_files)}
-
-
-def build_z80_capture_probe(source_root: Path, build_dir: Path, catalog_dir: Path,
+def build_z80_capture_probe(source_root: Path, build_dir: Path, z80_dir: Path,
                             cmake: str, environment: dict, parallel: int) -> Path:
     """Explicit discovery tool: diagnostic M68K, strict native Z80 only."""
     build_dir.mkdir(parents=True, exist_ok=True)
     configure = [cmake, "-S", str(source_root), "-B", str(build_dir),
                  "-DBUILD_TESTING=OFF",
-                 f"-DSEGACD_BIOS_PROBE_Z80_MODULE_DIR={catalog_dir}",
-                 "-DSEGACD_BIOS_PROBE_MODULE_DIR=", "-DSEGACD_BUILD_NATIVE_RUNNER=OFF"]
+                 f"-DSEGACD_BIOS_PROBE_Z80_MODULE_DIR={z80_dir}",
+                 "-DSEGACD_BUILD_TOOLS=ON"]
     build = [cmake, "--build", str(build_dir), "--config", "Release",
              "--target", "segacd_bios_floor_probe", "--parallel", str(parallel)]
     with (build_dir / "build.log").open("wb") as log:
@@ -545,8 +368,8 @@ def build_z80_capture_probe(source_root: Path, build_dir: Path, catalog_dir: Pat
     probe = matches[0]
     (build_dir / "build-provenance.json").write_text(json.dumps({
         "configure": configure, "build": build, "probe": str(probe),
-        "probe_sha256": native_catalog_build.sha256_file(probe),
-        "z80_c_sha256": native_catalog_build.sha256_file(catalog_dir / "sonic_cd_z80_step.c"),
+        "probe_sha256": owned_inputs.sha256_file(probe),
+        "z80_c_sha256": owned_inputs.sha256_file(z80_dir / "sonic_cd_z80_step.c"),
         "diagnostic_m68k_only": True, "z80_interpreter_fallback": False}, indent=2) + "\n")
     return probe
 
@@ -565,7 +388,7 @@ def generate_z80_stages(recipe: dict, output: Path, profiles: dict, bios: Path, 
                             '--target', 'segacd_z80_code_map', '--parallel', str(args.parallel)],
                            env=environment, check=True)
     generator = args.z80_generator.resolve(strict=True)
-    generator_sha = native_catalog_build.sha256_file(generator)
+    generator_sha = owned_inputs.sha256_file(generator)
     previous, result = None, {}
     used_ids = set()
     for stage in stages:
@@ -575,7 +398,7 @@ def generate_z80_stages(recipe: dict, output: Path, profiles: dict, bios: Path, 
         used_ids.add(name)
         if stage.get("capture_profiles"):
             if previous is None or args.source_root is None:
-                raise RecipeError("Z80 discovery capture needs a prior native catalog and --source-root")
+                raise RecipeError("Z80 discovery capture needs a prior native Z80 program and --source-root")
             probe = build_z80_capture_probe(args.source_root.resolve(strict=True), output / "probes" / name,
                                             Path(previous["generated"]["c"]["path"]).parent,
                                             args.cmake, environment, args.parallel)
@@ -596,7 +419,7 @@ def generate_z80_stages(recipe: dict, output: Path, profiles: dict, bios: Path, 
         rows = z80_native_generate._source_rows(rows)
         destination = output / "z80" / name
         if destination.exists() and args.resume:
-            manifest = native_catalog_build.load_json(destination / "manifest.json")
+            manifest = owned_inputs.load_json(destination / "manifest.json")
             old_rows = [{key: value for key, value in row['source'].items() if key != 'reachable'}
                         for row in manifest["source_rows"]]
             current_rows = [{key: value for key, value in row.items() if key != 'reachable'} for row in rows]
@@ -609,7 +432,7 @@ def generate_z80_stages(recipe: dict, output: Path, profiles: dict, bios: Path, 
                 expected_path = destination / "seed" / "generated" / ("sonic_cd_z80_step.c" if key == "c" else "sonic_cd_z80_step.h")
                 if Path(item["path"]).resolve() != expected_path.resolve():
                     raise RecipeError(f"existing Z80 generated output path differs: {name}/{key}")
-                if native_catalog_build.sha256_file(Path(item["path"])) != item["sha256"]:
+                if owned_inputs.sha256_file(Path(item["path"])) != item["sha256"]:
                     raise RecipeError(f"existing Z80 generated source changed: {name}/{key}")
             expected_bytes = [set() for _ in range(z80_native_generate.MIRRORED_BYTES)]
             for source in rows:
@@ -638,95 +461,3 @@ def generate_z80_stages(recipe: dict, output: Path, profiles: dict, bios: Path, 
         result[name] = manifest
         previous = manifest
     return previous, {"stages": result, "profiles": profiles}
-
-
-def run(args) -> dict:
-    recipe_path = args.recipe.resolve(strict=True)
-    recipe = load_recipe(recipe_path)
-    if recipe.get("schema") != "SegaCDOwnedNativeRecipe1":
-        raise RecipeError("recipe has an unsupported schema or unresolved sources")
-    if args.phase == "all" and recipe.get("z80_stages"):
-        if args.z80_generator is None or args.source_root is None:
-            raise RecipeError("the complete bootstrap recipe requires --z80-generator and --source-root")
-        if not args.z80_generator.is_file() or not (args.source_root / "CMakeLists.txt").is_file():
-            raise RecipeError("Z80 frontend or diagnostic-probe source checkout is missing")
-    output = args.output_dir.resolve()
-    if output.exists() and not args.resume:
-        raise RecipeError("output directory must be new; prior runs are preserved")
-    environment = host_environment(output)
-    inputs = native_catalog_build.validate_owned_inputs(args.bios, args.disc)
-    bios, disc = inputs["bios_path"], inputs["disc_path"]
-    generator, probe = args.generator.resolve(strict=True), args.probe.resolve(strict=True)
-    extracted = output / "owned-programs"
-    if extracted.exists() and args.resume:
-        inventory = native_catalog_build.load_json(extracted / "owned-program-manifest.json")
-        if inventory.get("source_sgcd_sha256") != inputs["disc_sha256"]:
-            raise RecipeError("existing extracted program inventory belongs to a different disc")
-    else:
-        inventory = sgcd_owned_extract.extract_programs(disc, extracted)
-    images = recipe.get("images")
-    if not isinstance(images, list) or not images:
-        raise RecipeError("recipe has no native images")
-    if len({row.get("prefix") for row in images}) != len(images):
-        raise RecipeError("duplicate native image prefix")
-    if args.phase == "owned":
-        images = [row for row in images if row.get("source") and
-                  row["source"].get("kind") in {"owned_file", "derived_vector", "derived_vector_header", "derived_bios_vector"}]
-    elif any(not row.get("source") for row in images) or recipe.get("unresolved"):
-        raise RecipeError("complete generation requires every native source to be resolved")
-    profiles = (capture_profiles(recipe, output / "captures", probe, bios, disc, environment, args.resume)
-                if args.phase == "all" else {})
-    records = []
-    for row in images:
-        image = source_image(row["source"], bios, disc, extracted, inventory, output / "captures", profiles)
-        records.append(generate_image(row, image, output / "m68k" / row["prefix"], generator, environment, args.resume,
-                                      args.refresh_generator))
-        print(f"Generated {row['prefix']} ({len(records)}/{len(images)})", flush=True)
-    report = {"schema": "SegaCDOwnedNativeGeneration1", "recipe_sha256": native_catalog_build.sha256_file(recipe_path),
-              "owned_inputs": {key: str(value) if isinstance(value, Path) else value for key, value in inputs.items()},
-              "phase": args.phase, "complete_m68k_recipe": args.phase == "all",
-              "capture_profiles": profiles, "m68k_catalogs": records,
-              "diagnostic_capture_is_not_runtime_fallback": True}
-    if args.phase == "all" and recipe.get("z80_stages"):
-        z80, bootstrap = generate_z80_stages(recipe, output, profiles, bios, disc, extracted, inventory,
-                                            args, environment)
-        report["z80_bootstrap"] = bootstrap
-        report["bundle"] = write_bundle(output, records, z80)
-        runtime_inventory={**inventory,'_bios_sha256':inputs['bios_sha256']}
-        runtime_sources.write_runtime_sources(output,records,recipe['images'],runtime_inventory,disc,z80)
-    (output / "generation-provenance.json").write_text(json.dumps(report, indent=2) + "\n")
-    return report
-
-
-def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    for option in ("recipe", "bios", "disc", "generator", "probe", "output-dir"):
-        parser.add_argument("--" + option, type=Path, required=True)
-    parser.add_argument("--phase", choices=("owned", "all"), default="all",
-                        help="owned generates disc/BIOS images first; all also executes diagnostic captures")
-    parser.add_argument("--resume", action="store_true", help="reuse only hash-verified generated catalogs")
-    parser.add_argument("--refresh-generator", action="store_true", help="after review, regenerate changed emitter output incrementally while retaining fixed input/guard pins")
-    parser.add_argument("--z80-generator", type=Path, help="SmsRecomp flat-step frontend for full bootstrap recipes")
-    parser.add_argument("--z80-decoder", type=Path, help="segacd_z80_code_map built from the pinned shared decoder")
-    parser.add_argument("--source-root", type=Path, help="source checkout used to build native-Z80 diagnostic probes")
-    parser.add_argument("--cmake", default="cmake")
-    parser.add_argument("--parallel", type=int, default=2)
-    args = parser.parse_args(argv)
-    if args.parallel < 1:
-        parser.error("--parallel must be positive")
-    try:
-        result = run(args)
-    except (RecipeError, native_catalog_build.BuildInputError, m68k_catalog.CatalogError,
-            z80_native_generate.GenerationError, OSError, KeyError, subprocess.SubprocessError) as error:
-        print(f"owned native generation: {error}", file=sys.stderr)
-        return 1
-    print(f"Qualified {len(result['m68k_catalogs'])} M68K catalogs from owned inputs.")
-    if result.get("bundle"):
-        bundle = result["bundle"]
-        print(f"Source bundle: {bundle['catalog_count']} catalogs, {bundle['source_file_count']} C/header files.")
-        print(f"Build manifest: {bundle['manifest']}")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

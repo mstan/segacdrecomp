@@ -1,30 +1,12 @@
 /* Private-input native dual-program bring-up. Real main bus/VDP/CD memories
  * and coordinator; no Z80/audio rendering yet.
  * Missing devices/code halt loudly. This diagnostic is never a game release. */
-#ifndef SEGACD_BIOS_PROBE_NO_CATALOGS
-#include "segacd_bios.h"
-#include "segacd_main_ram.h"
-#include "segacd_sub.h"
-#include "segacd_bios_extra_modules.h"
-#ifdef SEGACD_BIOS_PROBE_SUB_PATCH
-#include "segacd_sub_patch.h"
-#endif
-#ifdef SEGACD_BIOS_PROBE_BOOT_MAIN
-#include "segacd_boot_main.h"
-#endif
-#ifdef SEGACD_BIOS_PROBE_BOOT_SUB
-#include "segacd_boot_sub.h"
-#endif
-#endif
 #include "segacd_coordinator.h"
 #include "bios_services.h"
 #include "genesis_bus.h"
 #include "genesis_dac.h"
 #include "disc_image.h"
 #include "m68k_floor.h"
-#ifdef SEGACD_NATIVE_INPUT_BINDINGS
-#include "segacd_native_bindings.h"
-#endif
 #ifdef SEGACD_BIOS_PROBE_NATIVE_Z80
 #include "z80_native.h"
 #include "sonic_cd_z80_step.h"
@@ -692,6 +674,7 @@ int main(int argc,char**argv)
     }
     gvdp_init(&vdp);gbus_init(&genesis,&vdp);vdp.bus_read=dma_read;
     M68kStepBus host={read8,read16,write8,write16,fetch,0,ack,0};if(!segacd_coordinator_init(&coordinator,&cd,&host,NULL))return 2;
+    coordinator.slice_ticks=0; /* exact instruction interleave for pinned captures */
     printf("FADER initial subclock=%llu word=%04X deadline=%llu busy=%u ready=%u; SUB peripheral_ready=%llu memory_mode=%02X main_pc=%06X sub_pc=%06X\n",
         (unsigned long long)cd.drive.cycles,cd.drive.fader,(unsigned long long)cd.drive.fader_deadline,
         cd.drive.fader_deadline!=0,!cd.drive.fader_deadline,(unsigned long long)cd.peripheral_ready,cd.memory_mode,
@@ -707,32 +690,7 @@ int main(int argc,char**argv)
         if(!segacd_cdd_mount(&cd.drive,segacd_image_toc(image))){segacd_image_close(image);return 2;}
         segacd_coordinator_media(&coordinator,media_read,image,capture_audio?cdda_capture:NULL,NULL);
     }
-#ifndef SEGACD_BIOS_PROBE_NO_CATALOGS
-#ifdef SEGACD_NATIVE_INPUT_BINDINGS
-    if(!segacd_program_bind_inputs(segacd_program_bindings,
-        sizeof segacd_program_bindings/sizeof *segacd_program_bindings,
-        g_rom,SEGACD_BIOS_BYTES,getenv("SEGACD_INPUT_CACHE")))return 2;
-#endif
-    const M68kStepModule*main_modules[]={&segacd_bios_module,&segacd_main_ram_module
-#ifdef SEGACD_BIOS_PROBE_BOOT_MAIN
-        ,&segacd_boot_main_module
-#endif
-        SEGACD_BIOS_PROBE_EXTRA_MAIN_MODULES
-    };
-    const M68kStepModule*sub_modules[]={&segacd_sub_module
-#ifdef SEGACD_BIOS_PROBE_SUB_PATCH
-        ,&segacd_sub_patch_module
-#endif
-#ifdef SEGACD_BIOS_PROBE_BOOT_SUB
-        ,&segacd_boot_sub_module
-#endif
-        SEGACD_BIOS_PROBE_EXTRA_SUB_MODULES
-    };
-    int floor_only=getenv("SEGACD_PROBE_FLOOR_ONLY") && !strcmp(getenv("SEGACD_PROBE_FLOOR_ONLY"),"1");
-    if(!floor_only && (!segacd_coordinator_modules(&coordinator,SEGACD_MAIN,main_modules,sizeof main_modules/sizeof *main_modules) || !segacd_coordinator_modules(&coordinator,SEGACD_SUB,sub_modules,sizeof sub_modules/sizeof *sub_modules)))return 2;
-#else
     int floor_only=1;
-#endif
     if(getenv("SEGACD_PROBE_FIRMWARE_SERVICES") && !strcmp(getenv("SEGACD_PROBE_FIRMWARE_SERVICES"),"1"))
         segacd_bios_services_install(&coordinator,g_rom,SEGACD_BIOS_BYTES);
     int require_native=getenv("SEGACD_PROBE_REQUIRE_NATIVE") && !strcmp(getenv("SEGACD_PROBE_REQUIRE_NATIVE"),"1");
@@ -762,8 +720,8 @@ int main(int argc,char**argv)
     while(coordinator.device_time<deadline && steps<100000000u) {
         ring[steps%64].main=coordinator.cpu[0].state.regs.PC;ring[steps%64].sub=coordinator.cpu[1].state.regs.PC;ring[steps%64].time=coordinator.device_time;
         g_audio_cycle_counter=(uint32_t)coordinator.cpu[0].state.cycles;
-        uint64_t native_before[2]={coordinator.native_steps[0],coordinator.native_steps[1]};
-        uint64_t floor_before[2]={coordinator.floor_steps[0],coordinator.floor_steps[1]};
+        uint64_t native_before[2]={coordinator.native[0].stats.native_instructions,coordinator.native[1].stats.native_instructions};
+        uint64_t floor_before[2]={coordinator.native[0].stats.floor_instructions,coordinator.native[1].stats.floor_instructions};
         uint8_t sub_vectors_before[PROBE_SUB_VECTOR_BYTES];
         ProbeVectorChangeStep vector_step={0};
         if(capture_sub_vector_changes) {
@@ -799,8 +757,8 @@ int main(int argc,char**argv)
             vector_step.memory_mode_after=cd.memory_mode;
             vector_step.main_pc_after=coordinator.cpu[0].state.regs.PC&0xFFFFFFu;
             vector_step.sub_pc_after=coordinator.cpu[1].state.regs.PC&0xFFFFFFu;
-            vector_step.native_after[0]=coordinator.native_steps[0];vector_step.native_after[1]=coordinator.native_steps[1];
-            vector_step.floor_after[0]=coordinator.floor_steps[0];vector_step.floor_after[1]=coordinator.floor_steps[1];
+            vector_step.native_after[0]=coordinator.native[0].stats.native_instructions;vector_step.native_after[1]=coordinator.native[1].stats.native_instructions;
+            vector_step.floor_after[0]=coordinator.native[0].stats.floor_instructions;vector_step.floor_after[1]=coordinator.native[1].stats.floor_instructions;
             vector_step.status=status;
             if(memcmp(sub_vectors_before,cd.prg+PROBE_SUB_VECTOR_BASE,sizeof sub_vectors_before)&&
                !record_sub_vector_change(sub_vectors_before,cd.prg+PROBE_SUB_VECTOR_BASE,&vector_step)) {
@@ -811,8 +769,8 @@ int main(int argc,char**argv)
          * scheduler step. Capture before any subsequent owner can execute. */
         if(main_pc_capture_enabled&&!main_pc_capture_matched&&status==M68K_STEP_OK&&
            coordinator.last_cpu==0&&
-           coordinator.native_steps[0]-native_before[0]+coordinator.floor_steps[0]-floor_before[0]==1&&
-           coordinator.native_steps[1]-native_before[1]+coordinator.floor_steps[1]-floor_before[1]==0) {
+           coordinator.native[0].stats.native_instructions-native_before[0]+coordinator.native[0].stats.floor_instructions-floor_before[0]==1&&
+           coordinator.native[1].stats.native_instructions-native_before[1]+coordinator.native[1].stats.floor_instructions-floor_before[1]==0) {
             uint32_t retired_pc=coordinator.cpu[0].state.instruction_pc&0xFFFFFFu;
             if(retired_pc==main_pc_capture_target)
                 capture_main_pc_state(retired_pc,coordinator.cpu[0].state.fault_opcode,coordinator.device_time);
@@ -828,8 +786,8 @@ int main(int argc,char**argv)
             watch_before=cd.word[watch_word];++watch_events;
         }
         for(unsigned which=0;which<2;++which) {
-            uint64_t native_delta=coordinator.native_steps[which]-native_before[which];
-            uint64_t floor_delta=coordinator.floor_steps[which]-floor_before[which];
+            uint64_t native_delta=coordinator.native[which].stats.native_instructions-native_before[which];
+            uint64_t floor_delta=coordinator.native[which].stats.floor_instructions-floor_before[which];
             /* A WAIT can retire several nested operations. Attribute only a
              * single retirement, whose instruction PC is unambiguous here. */
             if(native_delta+floor_delta!=1)continue;
@@ -899,7 +857,7 @@ int main(int argc,char**argv)
     printf(" tx=");
     for(unsigned n=0;n<10;++n)printf("%X",cd.drive.tx[n]);
     printf("\n");
-    printf("retired native=%llu/%llu floor=%llu/%llu floor_only=%u\n",(unsigned long long)coordinator.native_steps[0],(unsigned long long)coordinator.native_steps[1],(unsigned long long)coordinator.floor_steps[0],(unsigned long long)coordinator.floor_steps[1],(unsigned)floor_only);
+    printf("retired native=%llu/%llu floor=%llu/%llu floor_only=%u\n",(unsigned long long)coordinator.native[0].stats.native_instructions,(unsigned long long)coordinator.native[1].stats.native_instructions,(unsigned long long)coordinator.native[0].stats.floor_instructions,(unsigned long long)coordinator.native[1].stats.floor_instructions,(unsigned)floor_only);
     printf("floor PC unique epoch=%u main=%llu sub=%llu print_limit=%u normalized_even_pc_bitmap=1MB_per_CPU\n",floor_pc_epoch,(unsigned long long)floor_pc_count[0],(unsigned long long)floor_pc_count[1],floor_pc_limit);
     printf("Main PC capture enabled=%u target=%06X matched=%u observed=%06X opcode=%04X time=%llu\n",
         main_pc_capture_enabled,main_pc_capture_target,main_pc_capture_matched,main_pc_capture_observed,

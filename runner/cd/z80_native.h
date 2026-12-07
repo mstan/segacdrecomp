@@ -5,6 +5,7 @@
 #define SEGACD_Z80_NATIVE_H
 #include "segacd_coordinator.h"
 #include "sms_runtime.h"
+#include "miss_stats.h"
 
 typedef enum {
     SEGACD_Z80_OK, SEGACD_Z80_MISS, SEGACD_Z80_BUS_ERROR,
