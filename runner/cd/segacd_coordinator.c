@@ -1,7 +1,12 @@
+#if defined(GEN_ENABLE_TRACE) && GEN_ENABLE_TRACE
+#define SEGACD_CATALOG_HITS 1
+#endif
 #include "segacd_coordinator.h"
 #include "m68k_floor.h"
 #include "execution_profile.h"
 #include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifndef SEGACD_OWNED_CODE_SPANS
 #define SEGACD_OWNED_CODE_SPANS 1
@@ -341,10 +346,70 @@ int segacd_coordinator_init(SegaCDCoordinator *c,SegaCD *devices,const M68kStepB
     }
     return m68k_step_reset(&c->cpu[0])==M68K_STEP_OK;
 }
+#if SEGACD_CATALOG_HITS
+/* Always on from the first installed module: an entry's bit is set whenever
+ * it executes, so later queries need no arming. Ranges are kept sorted by
+ * table address; a module installed again keeps its bits. */
+typedef struct {const M68kStepEntry *begin,*end;const M68kStepModule *module;uint8_t *bits;} SegaCDHitRange;
+static SegaCDHitRange *hit_ranges;
+static size_t hit_count,hit_capacity;
+static void catalog_hits_register(const M68kStepModule *m)
+{
+    if(!m||!m->entries||!m->count)return;
+    size_t lo=0,hi=hit_count;
+    while(lo<hi){size_t mid=lo+(hi-lo)/2;
+        if((uintptr_t)hit_ranges[mid].begin<(uintptr_t)m->entries)lo=mid+1;else hi=mid;}
+    if(lo<hit_count&&hit_ranges[lo].begin==m->entries)return;
+    if(hit_count==hit_capacity) {
+        size_t capacity=hit_capacity?hit_capacity*2:512;
+        SegaCDHitRange *grown=(SegaCDHitRange *)realloc(hit_ranges,capacity*sizeof *grown);
+        if(!grown){fprintf(stderr,"Catalog hit map: out of memory\n");return;}
+        hit_ranges=grown;hit_capacity=capacity;
+    }
+    uint8_t *bits=(uint8_t *)calloc((m->count+7)/8,1);
+    if(!bits){fprintf(stderr,"Catalog hit map: out of memory\n");return;}
+    memmove(&hit_ranges[lo+1],&hit_ranges[lo],(hit_count-lo)*sizeof *hit_ranges);
+    hit_ranges[lo]=(SegaCDHitRange){m->entries,m->entries+m->count,m,bits};++hit_count;
+}
+void segacd_catalog_hit(const M68kStepEntry *entry)
+{
+    size_t lo=0,hi=hit_count;
+    while(lo<hi) {
+        size_t mid=lo+(hi-lo)/2;const SegaCDHitRange *r=&hit_ranges[mid];
+        if((uintptr_t)entry<(uintptr_t)r->begin)hi=mid;
+        else if((uintptr_t)entry>=(uintptr_t)r->end)lo=mid+1;
+        else{size_t n=(size_t)(entry-r->begin);r->bits[n>>3]|=(uint8_t)(1u<<(n&7));return;}
+    }
+}
+long long segacd_catalog_hits_write(const char *path,size_t *modules,size_t *entries)
+{
+    FILE *file=path?fopen(path,"wb"):NULL;
+    long long hit=0;size_t total=0;
+    if(file)fputs("SEGACD_CATALOG_HITS 1\n",file);
+    for(size_t i=0;i<hit_count;++i) {
+        const SegaCDHitRange *r=&hit_ranges[i];size_t count=(size_t)(r->end-r->begin),own=0;
+        for(size_t n=0;n<count;++n)own+=(r->bits[n>>3]>>(n&7))&1u;
+        hit+=(long long)own;total+=count;
+        if(file) {
+            fprintf(file,"%s %zu %zu ",r->module->name?r->module->name:"?",count,own);
+            for(size_t b=0;b<(count+7)/8;++b)fprintf(file,"%02x",r->bits[b]);
+            fputc('\n',file);
+        }
+    }
+    if(modules)*modules=hit_count;
+    if(entries)*entries=total;
+    if(path&&(!file||ferror(file)))hit=-1;
+    if(file&&fclose(file))hit=-1;
+    return hit;
+}
+#endif
 int segacd_coordinator_modules(SegaCDCoordinator *c,SegaCDCpu cpu,const M68kStepModule *const *modules,size_t count)
 {
     if(!c || (unsigned)cpu>1 || (count && !modules) || c->busy[0] || c->busy[1])return 0;
     for(size_t n=0;n<count;++n)if(!m68k_step_module_valid(modules[n]))return 0;
+#if SEGACD_CATALOG_HITS
+    for(size_t n=0;n<count;++n)catalog_hits_register(modules[n]);
+#endif
     revoke_code_leases(c);c->modules[cpu]=modules;c->module_count[cpu]=count;
     c->register_spans[cpu]=NULL;c->register_span_count[cpu]=0;
     c->flow_spans[cpu]=NULL;c->flow_span_count[cpu]=0;

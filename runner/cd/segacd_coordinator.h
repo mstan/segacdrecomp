@@ -97,6 +97,13 @@ int segacd_coordinator_init(SegaCDCoordinator *,SegaCD *,const M68kStepBus *host
 /* Descriptors/arrays must remain immutable and alive during execution. */
 int segacd_coordinator_modules(SegaCDCoordinator *,SegaCDCpu,
                               const M68kStepModule *const *,size_t);
+#if defined(GEN_ENABLE_TRACE) && GEN_ENABLE_TRACE
+/* Development builds: one bit per entry of every module ever installed, set
+ * when that entry executes. Writes "SEGACD_CATALOG_HITS 1" then one line per
+ * module (name, entries, hit count, LSB-first hex bitmap); returns entries hit,
+ * or -1 if the file cannot be written. Absent from player builds. */
+long long segacd_catalog_hits_write(const char *path,size_t *modules,size_t *entries);
+#endif
 /* Immutable executable-region lease. Generic owners default to no lease.
  * Qualify instruction-byte reads as side-effect free, and ALL callbacks/other
  * masters as unable to mutate or remap [begin,end)

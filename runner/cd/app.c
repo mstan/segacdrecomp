@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 extern uint8_t g_ram[0x10000];
 static SegaCDMachine machine;
@@ -405,6 +406,22 @@ int main(int argc,char **argv)
         z80_share,
         machine.z80.state.pc,machine.z80.miss_pc);
     segacd_miss_report(stdout,"z80",&machine.z80.misses);
+#if defined(GEN_ENABLE_TRACE) && GEN_ENABLE_TRACE
+    {
+        /* Development builds: which catalog entries ran, beside input logs. */
+        char directory[4096],path[4160];const char *slash=strrchr(settings_path,'/'),*backslash=strrchr(settings_path,'\\');
+        if(backslash&&(!slash||backslash>slash))slash=backslash;
+        int length=slash?snprintf(directory,sizeof directory,"%.*s/logs",(int)(slash-settings_path),settings_path):
+            snprintf(directory,sizeof directory,"logs");
+        int written=length>=0&&(size_t)length<sizeof directory&&segacd_app_make_directory(directory)?
+            snprintf(path,sizeof path,"%s/catalog-hits-%llu-%llu.txt",directory,(unsigned long long)time(NULL),
+                (unsigned long long)SDL_GetPerformanceCounter()):-1;
+        size_t hit_modules=0,hit_entries=0;
+        long long hit=segacd_catalog_hits_write(written>=0&&(size_t)written<sizeof path?path:NULL,&hit_modules,&hit_entries);
+        printf("Catalog entries executed=%lld of %zu in %zu modules%s%s\n",hit<0?0:hit,hit_entries,hit_modules,
+            written>=0&&hit>=0?" map=":" (map not written)",written>=0&&hit>=0?path:"");
+    }
+#endif
     SegaCDAppServiceStats service_stats={0};
     if(title->service_stats&&title->service_stats(&service_stats))
         printf("Host service %s installed=%d requested=%llu completed=%llu declined=%llu\n",

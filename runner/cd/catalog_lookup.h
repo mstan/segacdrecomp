@@ -12,6 +12,17 @@
 #ifndef SEGACD_CATALOG_LOOKUP_CACHE
 #define SEGACD_CATALOG_LOOKUP_CACHE 1
 #endif
+/* Development builds record one bit per catalog entry that ever executed
+ * (segacd_coordinator.c). Player builds and standalone users compile it out. */
+#ifndef SEGACD_CATALOG_HITS
+#define SEGACD_CATALOG_HITS 0
+#endif
+#if SEGACD_CATALOG_HITS
+void segacd_catalog_hit(const M68kStepEntry *entry);
+#define SEGACD_CATALOG_HIT(entry) segacd_catalog_hit(entry)
+#else
+#define SEGACD_CATALOG_HIT(entry) ((void)0)
+#endif
 enum { SEGACD_LOOKUP_SLOTS=128, SEGACD_LOOKUP_VARIANTS=8 };
 typedef struct {
     uint32_t pc;
@@ -53,23 +64,32 @@ static inline M68kStepResult segacd_catalog_code_execute(SegaCDCatalogLookup *ca
 #if defined(M68K_STEP_HAS_CODE_INTERVALS) && M68K_STEP_HAS_CODE_INTERVALS
     if(segacd_catalog_code_owned(cache,slot)&&slot->owned_entry==entry) {
         M68kStepResult result=m68k_step_execute_validated(cpu,entry,tracked);
-        if(result==M68K_STEP_OK)++cache->code_reuses;
+        if(result==M68K_STEP_OK){++cache->code_reuses;SEGACD_CATALOG_HIT(entry);}
         return result;
     }
 #endif
     M68kStepResult result=tracked?m68k_step_execute_tracked(cpu,entry):m68k_step_execute(cpu,entry);
+    if(result==M68K_STEP_OK)SEGACD_CATALOG_HIT(entry);
     if(result==M68K_STEP_OK&&segacd_catalog_code_claim(cache,slot,entry->pc,(size_t)entry->word_count*2u)) {
         slot->owned_entry=entry;slot->owned_tracked=(uint8_t)tracked;
     }
     return result;
 }
+static inline const M68kStepEntry *segacd_catalog_find(const M68kStepModule *m,uint32_t pc);
 static inline M68kStepResult segacd_catalog_execute_slow(M68kStepContext *cpu,
     const M68kStepModule *const *modules,size_t count)
 {
     M68kStepResult result=M68K_STEP_MISS;
+#if SEGACD_CATALOG_HITS
+    uint32_t pc=cpu->state.regs.PC;
+#endif
     for(size_t i=0;i<count;i++) {
         result=m68k_step_module_execute(cpu,modules[i]);
-        if(result!=M68K_STEP_MISS)break;
+        if(result!=M68K_STEP_MISS) {
+            /* A module holds at most one entry per PC: the one that ran. */
+            if(result==M68K_STEP_OK)SEGACD_CATALOG_HIT(segacd_catalog_find(modules[i],pc));
+            break;
+        }
     }
     return result;
 }
