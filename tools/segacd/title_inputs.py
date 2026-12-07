@@ -29,6 +29,21 @@ def executable(directory,name):
     raise ValueError('Missing generated tool '+name)
 
 
+def generation_python(engine):
+    """SHA-256 of every Python source the generation step loads (this
+    engine's and the pinned Genesis media provider's), by relative path."""
+    import m68k_catalog,z80_native_generate,z80_reachable  # noqa: F401 - loaded by the generator
+    own={Path(__file__).resolve(),Path(native_catalog_build.catalog_shards.__file__).resolve()}
+    result={}
+    for module in list(sys.modules.values()):
+        path=getattr(module,'__file__',None)
+        if not path:continue
+        path=Path(path).resolve()
+        if path.suffix=='.py' and path not in own and path.is_relative_to(engine):
+            result[path.relative_to(engine).as_posix()]=native_catalog_build.sha256_file(path)
+    return dict(sorted(result.items()))
+
+
 def prepare(request):
     engine=Path(__file__).resolve().parents[2]
     genesis=engine/'external/segagenesisrecomp'
@@ -58,30 +73,43 @@ def prepare(request):
                         raise ValueError('Retained generator source differs from the pinned engine')
                     return retained
         return source
-    identity={'engine':revision(engine),'genesis':revision(genesis),'z80_frontend':revision(frontend)}
-    def generator_hashes():
-        result={}
-        for directory,name in ((tools,'segacd_module_recompiler'),(tools,'segacd_bios_floor_probe'),
-                               (tools,'segacd_z80_code_map'),(z80_build,'SmsRecomp')):
-            try:result[name]=native_catalog_build.sha256_file(executable(directory,name))
-            except ValueError:result[name]=None
-        return result
-    identity['executables']=generator_hashes()
+    # Generated catalogs are a function of their generators and inputs, not of
+    # repository commits: the generator executables (rebuilt incrementally,
+    # so an unchanged generator keeps its bytes), the Python generation code
+    # actually loaded, the recipe and the two original inputs. A commit that
+    # changes none of these regenerates nothing and recompiles nothing generated.
+    tool_source=retained_source(tools,engine)
+    z80_source=retained_source(z80_build,frontend/'recompiler')
+    def build_tools(targets):
+        if not (tools/'CMakeCache.txt').is_file():
+            run([cmake,'-S',tool_source,'-B',tools,'-G','Ninja','-DBUILD_TESTING=OFF',
+                '-DCMAKE_BUILD_TYPE=Release','-DGENESIS_BUILD_PROFILE=quick'])
+        run([cmake,'--build',tools,'--target',*targets,'--parallel',jobs])
+        if not (z80_build/'CMakeCache.txt').is_file():
+            run([cmake,'-S',z80_source,'-B',z80_build,'-G','Ninja',
+                '-DCMAKE_BUILD_TYPE=Release','-DRECOMP_SHARED_CORE_ROOT='+str(genesis/'external')])
+        run([cmake,'--build',z80_build,'--target','SmsRecomp','--parallel',jobs])
+    build_tools(['segacd_module_recompiler','segacd_z80_code_map'])
+    hash_cache_path=work/'input-hash-cache.json'
+    hash_cache=native_catalog_build.load_hash_cache(hash_cache_path)
+    identity={'schema':'SegaCDGenerationIdentity2',
+              'generators':{name:native_catalog_build.sha256_file(executable(directory,name))
+                            for directory,name in ((tools,'segacd_module_recompiler'),
+                                                   (tools,'segacd_z80_code_map'),(z80_build,'SmsRecomp'))},
+              'python':generation_python(engine),
+              'recipe':native_catalog_build.sha256_file(recipe_path),
+              'bios':native_catalog_build.sha256_file_cached(bios,hash_cache),
+              'disc':native_catalog_build.sha256_file_cached(disc,hash_cache)}
+    native_catalog_build.save_hash_cache(hash_cache_path,hash_cache)
     provenance=catalogs/'generation-provenance.json'
     previous=json.loads(provenance.read_text(encoding='utf-8')) if provenance.is_file() else {}
-    regenerate=(previous.get('generator_identity')!=identity or
-                previous.get('recipe_sha256')!=native_catalog_build.sha256_file(recipe_path))
+    regenerate=previous.get('generator_identity')!=identity
+    print('Generated catalogs '+('are regenerated: their generator or inputs changed' if regenerate else
+          'are current for this generator and these inputs'),flush=True)
     if regenerate:
-        # Keep a retained CMake source path when it is the exact same clean
-        # engine revision; changing only its spelling would discard caches.
-        tool_source=retained_source(tools,engine)
-        run([cmake,'-S',tool_source,'-B',tools,'-G','Ninja','-DBUILD_TESTING=OFF',
-            '-DCMAKE_BUILD_TYPE=Release','-DGENESIS_BUILD_PROFILE=quick'])
-        run([cmake,'--build',tools,'--target','segacd_module_recompiler','segacd_bios_floor_probe',
-            'segacd_z80_code_map','--parallel',jobs])
-        run([cmake,'-S',retained_source(z80_build,frontend/'recompiler'),'-B',z80_build,'-G','Ninja',
-            '-DCMAKE_BUILD_TYPE=Release','-DRECOMP_SHARED_CORE_ROOT='+str(genesis/'external')])
-        run([cmake,'--build',z80_build,'--target','SmsRecomp','--parallel',jobs])
+        # The discovery probe only records capture profiles, which are reused
+        # by their own input stamp; it does not key the generated sources.
+        build_tools(['segacd_module_recompiler','segacd_bios_floor_probe','segacd_z80_code_map'])
         run([sys.executable,engine/'tools/segacd/owned_native_generate.py',
             '--recipe',recipe_path,'--source-root',tool_source,'--bios',bios,'--disc',disc,
             '--generator',executable(tools,'segacd_module_recompiler'),
@@ -90,7 +118,6 @@ def prepare(request):
             '--z80-decoder',executable(tools,'segacd_z80_code_map'),
             '--output-dir',catalogs,'--cmake',cmake,'--parallel',jobs,'--resume','--refresh-generator'])
         refreshed=json.loads(provenance.read_text(encoding='utf-8'))
-        identity['executables']=generator_hashes()
         refreshed['generator_identity']=identity
         provenance.write_text(json.dumps(refreshed,indent=2)+'\n',encoding='utf-8')
     report=json.loads((catalogs/'generation-provenance.json').read_text(encoding='utf-8'))
