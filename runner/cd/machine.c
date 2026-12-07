@@ -8,9 +8,6 @@
 #endif
 #include <stdlib.h>
 #include <string.h>
-#ifndef SEGACD_CATALOG_PC_INDEX
-#define SEGACD_CATALOG_PC_INDEX 1
-#endif
 
 /* Genesis bus ABI. Work RAM remains CPU-visible real storage, not a host
  * campaign/state replacement. No cartridge ROM is installed in CD mode. */
@@ -34,51 +31,6 @@ typedef struct {
     SegaCDMachineVideoStats stats;
 } CapturedVideo;
 static CapturedVideo *captured_video;
-/* Capability binds the exact callback AND user object. A conservative object-
- * representation mismatch disables the optimization; no state is inferred
- * immutable merely because a function has the same address. */
-static struct {
-    SegaCDIO io;
-    M68kStepBus host,cpu_bus[2];
-    void *host_user,*cpu_user[2],*audio_user,*video_user;
-    const uint8_t *(*host_code_span)(void *,uint32_t,size_t);
-    const uint8_t *(*cpu_code_span[2])(void *,uint32_t,size_t);
-    M68kStepDataResolver host_data_region,cpu_data_region[2];
-    void (*host_advance)(void *,uint64_t);
-    uint64_t (*host_next_event)(void *),(*device_limit)(void *);
-    void (*media_cancel)(void *);
-    M68kStepResult (*floor_step)(M68kStepContext *);
-    const M68kStepModule *const *modules[2];size_t counts[2];
-    void (*audio_write)(void *,uint64_t,uint8_t,uint8_t);
-    SegaCDMachineVideoObserver video;
-} bios_owner;
-static void capture_bios_owner(SegaCDMachine *m)
-{
-    SegaCDCoordinator *c=&m->coordinator;
-    memcpy(&bios_owner.io,&c->io,sizeof c->io);memcpy(&bios_owner.host,&c->host_main,sizeof c->host_main);
-    bios_owner.host_user=c->host_user;bios_owner.host_code_span=c->host_code_span;bios_owner.host_data_region=c->host_data_region;
-    bios_owner.host_advance=c->host_advance;bios_owner.host_next_event=c->host_next_event;bios_owner.device_limit=c->device_limit;
-    bios_owner.media_cancel=c->media_cancel;bios_owner.floor_step=c->floor_step;
-    bios_owner.audio_write=m->audio_write;bios_owner.audio_user=m->audio_user;bios_owner.video=video_observer;bios_owner.video_user=video_user;
-    for(unsigned n=0;n<2;++n) {
-        memcpy(&bios_owner.cpu_bus[n],&c->cpu[n].bus,sizeof c->cpu[n].bus);bios_owner.cpu_user[n]=c->cpu[n].user;
-        bios_owner.cpu_code_span[n]=c->cpu[n].code_span;bios_owner.cpu_data_region[n]=c->cpu[n].data_region;
-        bios_owner.modules[n]=c->modules[n];bios_owner.counts[n]=c->module_count[n];
-    }
-}
-static int same_bios_owner(const SegaCDMachine *m)
-{
-    const SegaCDCoordinator *c=&m->coordinator;
-    if(memcmp(&bios_owner.io,&c->io,sizeof c->io)||memcmp(&bios_owner.host,&c->host_main,sizeof c->host_main)||
-       bios_owner.host_user!=c->host_user||bios_owner.host_code_span!=c->host_code_span||bios_owner.host_data_region!=c->host_data_region||
-       bios_owner.host_advance!=c->host_advance||bios_owner.host_next_event!=c->host_next_event||bios_owner.device_limit!=c->device_limit||
-       bios_owner.media_cancel!=c->media_cancel||bios_owner.floor_step!=c->floor_step||bios_owner.audio_write!=m->audio_write||
-       bios_owner.audio_user!=m->audio_user||bios_owner.video!=video_observer||bios_owner.video_user!=video_user)return 0;
-    for(unsigned n=0;n<2;++n)if(memcmp(&bios_owner.cpu_bus[n],&c->cpu[n].bus,sizeof c->cpu[n].bus)||
-       bios_owner.cpu_user[n]!=c->cpu[n].user||bios_owner.cpu_code_span[n]!=c->cpu[n].code_span||bios_owner.cpu_data_region[n]!=c->cpu[n].data_region||
-       bios_owner.modules[n]!=c->modules[n]||bios_owner.counts[n]!=c->module_count[n])return 0;
-    return 1;
-}
 
 static void resolve_row(SegaCDMachine *m,unsigned row)
 {
@@ -174,9 +126,17 @@ static M68kStepBusResult read8(void *u,uint32_t a,uint8_t *v)
 static M68kStepBusResult read16(void *u,uint32_t a,uint16_t *v)
 {SegaCDMachine*m=u;main_stamp(m);*v=gbus_read16(&m->bus,a);return M68K_BUS_OK;}
 static M68kStepBusResult write8(void *u,uint32_t a,uint8_t v)
-{SegaCDMachine*m=u;main_stamp(m);gbus_write8(&m->bus,a,v);return M68K_BUS_OK;}
+{
+    SegaCDMachine*m=u;main_stamp(m);gbus_write8(&m->bus,a,v);
+    if((a&0xFFFFFFu)>=0xff0000u)segacd_native_store(g_ram+(a&0xffffu),1);
+    return M68K_BUS_OK;
+}
 static M68kStepBusResult write16(void *u,uint32_t a,uint16_t v)
-{SegaCDMachine*m=u;main_stamp(m);gbus_write16(&m->bus,a,v);return M68K_BUS_OK;}
+{
+    SegaCDMachine*m=u;main_stamp(m);gbus_write16(&m->bus,a,v);
+    if((a&0xFFFFFFu)>=0xff0000u)segacd_native_store(g_ram+(a&0xfffeu),2);
+    return M68K_BUS_OK;
+}
 static M68kStepBusResult fetch16(void *u,uint32_t a,uint16_t *v)
 {
     SegaCDMachine*m=u;if(a<0xff0000u)return M68K_BUS_FAULT;
@@ -188,14 +148,6 @@ static const uint8_t *host_code_span(void *u,uint32_t a,size_t bytes)
     if(a<0xff0000u||a>0xffffffu||!bytes||bytes>0x1000000u-a)return NULL;
     return g_ram+(a&0xffffu);
 }
-static int host_data_region(void *u,uint32_t a,size_t bytes,int write,M68kStepDataRegion *view)
-{
-    (void)write;
-    if(a<0xff0000u||a>0xffffffu||!bytes||bytes>0x1000000u-a)return 0;
-    /* All accesses in this uninterrupted instruction have the same emulated
-     * timestamp. Any intervening bus call discards the view and stamps again. */
-    main_stamp(u);view->address=0xff0000u;view->bytes=sizeof g_ram;view->data=g_ram;return 1;
-}
 static unsigned ack(void *u,unsigned level)
 {SegaCDMachine*m=u;if(level==6)m->irq6=0;if(level==4)m->irq4=0;return M68K_STEP_AUTOVECTOR;}
 static uint16_t dma_read(void *u,uint32_t address)
@@ -203,7 +155,13 @@ static uint16_t dma_read(void *u,uint32_t address)
 static uint8_t z80_read(void *u,uint16_t a,uint64_t clock)
 {SegaCDMachine*m=u;stamp_bus(m,clock);return gbus_z80_read(&m->bus,a);}
 static void z80_write(void *u,uint16_t a,uint8_t v,uint64_t clock)
-{SegaCDMachine*m=u;stamp_bus(m,clock);gbus_z80_write(&m->bus,a,v);}
+{
+    SegaCDMachine*m=u;stamp_bus(m,clock);
+    /* The bank window can reach Main work RAM: that store may change code. */
+    uint32_t target=a>=0x8000u?(((uint32_t)m->bus.z80_bank<<15)|(a&0x7fffu))&0xFFFFFFu:0;
+    gbus_z80_write(&m->bus,a,v);
+    if(target>=0xff0000u)segacd_native_store(g_ram+(target&0xffffu),1);
+}
 static uint16_t z80_bank(void *u){return (uint16_t)((SegaCDMachine*)u)->bus.z80_bank;}
 static uint64_t sound_limit(void *u)
 {
@@ -273,19 +231,19 @@ int segacd_machine_init(SegaCDMachine *m,const void *bios,size_t bytes,
     m->vdp.bus_read=dma_read;m->vdp.bus_read_user=m;
     const M68kStepBus host={read8,read16,write8,write16,fetch16,NULL,ack,NULL};
     if(!segacd_coordinator_init(&m->coordinator,&m->devices,&host,m)||
-       !segacd_coordinator_modules(&m->coordinator,SEGACD_MAIN,program->main_modules,program->main_count)||
-       !segacd_coordinator_modules(&m->coordinator,SEGACD_SUB,program->sub_modules,program->sub_count))return 0;
+       !segacd_coordinator_native(&m->coordinator,SEGACD_MAIN,program->main_modules,program->main_count)||
+       !segacd_coordinator_native(&m->coordinator,SEGACD_SUB,program->sub_modules,program->sub_count))return 0;
+    if(!segacd_native_store_region(g_ram,sizeof g_ram))return 0;
     const SegaCDZ80Bus sound={z80_read,z80_write,z80_bank};
     if(!segacd_z80_init(&m->z80,&m->coordinator,&sound,m,program->z80_step))return 0;
     (void)segacd_coordinator_main_code_span(&m->coordinator,host_code_span);
-    (void)segacd_coordinator_main_data_region(&m->coordinator,host_data_region);
     segacd_coordinator_host_clock(&m->coordinator,host_advance,next_host_event);
     segacd_coordinator_device_limit(&m->coordinator,sound_limit);
-    (void)segacd_coordinator_catalog_index(&m->coordinator,SEGACD_CATALOG_PC_INDEX);
     video_observer=NULL;video_user=NULL;observing_video=0;current=m;return 1;
 }
 void segacd_machine_close(SegaCDMachine *m)
-{if(m&&current==m&&!observing_video){(void)segacd_coordinator_catalog_index(&m->coordinator,0);
+{if(m&&current==m&&!observing_video){
+    for(unsigned n=0;n<2;++n)segacd_native_free(&m->coordinator.native[n]);
     gvdp_hd_reset();
     free(captured_video);captured_video=NULL;
     current=NULL;video_observer=NULL;video_user=NULL;}}
@@ -333,35 +291,15 @@ static M68kStepResult run_frame(SegaCDMachine *m)
             if(zr!=SEGACD_Z80_OK)return m->result=m->z80.bus_result;
             continue;
         }
-        if(!m->bus.z80_reset_pending && m->result==M68K_STEP_OK &&
-           (!m->bus.z80_reset_off||m->bus.z80_busreq||m->z80.time>m->coordinator.device_time)) {
-            uint64_t limit=line_deadline(m->line);
-            if(m->bus.z80_reset_off&&!m->bus.z80_busreq&&m->z80.time<limit)limit=m->z80.time;
-            if(segacd_coordinator_native_region(&m->coordinator,limit)) {
-                if(m->coordinator.last_result!=M68K_STEP_OK)return m->result=m->coordinator.last_result;
-                continue;
-            }
-        }
         M68kStepResult r=segacd_machine_step(m);if(r!=M68K_STEP_OK)return r;
     }
     while(m->frames==frame);
     return M68K_STEP_OK;
 }
 
-int segacd_machine_immutable_bios(SegaCDMachine *m,int enabled)
-{
-    if(!m||m!=current||observing_video||m->coordinator.busy[0]||m->coordinator.busy[1]||m->z80.in_step)return 0;
-    segacd_coordinator_end_code_lease(&m->coordinator,SEGACD_MAIN);
-    if(enabled)capture_bios_owner(m);
-    m->immutable_bios_qualified=(uint8_t)(enabled!=0);return 1;
-}
 M68kStepResult segacd_machine_run_frame(SegaCDMachine *m)
 {
     if(!m||m!=current||observing_video||m->coordinator.busy[0]||m->coordinator.busy[1]||m->coordinator.external_active||m->z80.in_step)
         return M68K_STEP_REENTERED;
-    if(m->immutable_bios_qualified&&!same_bios_owner(m))m->immutable_bios_qualified=0;
-    int lease=m->immutable_bios_qualified&&segacd_coordinator_begin_code_lease(&m->coordinator,SEGACD_MAIN,0x74u,SEGACD_BIOS_BYTES);
-    M68kStepResult result=run_frame(m);
-    if(lease)segacd_coordinator_end_code_lease(&m->coordinator,SEGACD_MAIN);
-    return result;
+    return run_frame(m);
 }

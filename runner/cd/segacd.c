@@ -16,6 +16,11 @@
 
 enum { RET = 1, DMNA = 2, MODE_1M = 4, PRIORITY = 24 };
 
+void (*segacd_store_observer)(const uint8_t *, size_t);
+static inline void stored(const uint8_t *p, size_t n)
+{
+    if (segacd_store_observer) segacd_store_observer(p, n);
+}
 void segacd_reset(SegaCD *s)
 {
     rf5c164_reset(&s->pcm);
@@ -124,8 +129,12 @@ void segacd_advance_io(SegaCD *s,uint32_t cycles,const SegaCDIO *io)
             if(result!=SEGACD_CDDA_OK)s->cdda_error=(uint8_t)result;
         }
         segacd_cdc_advance(&s->cdc,delta);
-        if(!(s->memory_mode&(MODE_1M|RET)) && segacd_stamp_advance(&s->stamp,s->word,(s->memory_mode>>3)&3u,delta))
-            s->irq_pending|=1u<<1;
+        if(!(s->memory_mode&(MODE_1M|RET)) && s->stamp.busy) {
+            /* Rendering writes Word RAM wholesale: code there is no longer proven. */
+            stored(s->word,sizeof s->word);
+            if(segacd_stamp_advance(&s->stamp,s->word,(s->memory_mode>>3)&3u,delta))
+                s->irq_pending|=1u<<1;
+        }
 #if SEGACD_DMA_IDLE_SPANS
         /* PCM/CDDA/stamp callbacks above may have started DMA in this span.
          * Resolve ownership here, at the original controller boundary. */
@@ -445,6 +454,8 @@ SegaCDResult segacd_read16(SegaCD *s, SegaCDCpu cpu, uint32_t a, uint16_t *v)
 
 static void mode_write(SegaCD *s, SegaCDCpu cpu, uint8_t v)
 {
+    /* Bank and Word RAM ownership change what each CPU address shows. */
+    stored(NULL, 0);
     if (cpu == SEGACD_MAIN) {
         s->prg_bank = v >> 6;
         if (s->memory_mode & MODE_1M) {
@@ -571,6 +582,7 @@ SegaCDResult segacd_write8(SegaCD *s, SegaCDCpu cpu, uint32_t a, uint8_t v)
         if (a >= 0x020000u && a < 0x040000u) {
             if (segacd_sub_runnable(s)) return SEGACD_WAIT;
             s->prg[s->prg_bank * 0x20000u + a - 0x020000u] = v;
+            stored(&s->prg[s->prg_bank * 0x20000u + a - 0x020000u], 1);
             return SEGACD_OK;
         }
         if (a >= 0xA12000u && a < 0xA12030u) return reg_write(s, cpu, a - 0xA12000u, v);
@@ -580,7 +592,7 @@ SegaCDResult segacd_write8(SegaCD *s, SegaCDCpu cpu, uint32_t a, uint8_t v)
             return SEGACD_OK;
         }
         if (a < SEGACD_PRG_BYTES) {
-            if (a >= (unsigned)s->write_protect * 512u) s->prg[a] = v;
+            if (a >= (unsigned)s->write_protect * 512u) { s->prg[a] = v; stored(&s->prg[a], 1); }
             return SEGACD_OK;
         }
         if (a >= 0xFE0000u && a < 0xFE4000u) {
@@ -603,6 +615,7 @@ SegaCDResult segacd_write8(SegaCD *s, SegaCDCpu cpu, uint32_t a, uint8_t v)
         s->word[offset] = (uint8_t)((old & ~(15u << shift)) | (pixel << shift));
     } else s->word[offset] = (uint8_t)((priority_pixel(old >> 4, v >> 4, mode) << 4) |
         priority_pixel(old & 15, v & 15, mode));
+    stored(&s->word[offset], 1);
     return SEGACD_OK;
 }
 
@@ -638,7 +651,7 @@ SegaCDResult segacd_write16(SegaCD *s, SegaCDCpu cpu, uint32_t a, uint16_t v)
             rf5c164_write(&s->pcm,(a-0xFF0000u)/2,(uint8_t)v);return SEGACD_OK;
         }
     }
-    if(p){p[0]=(uint8_t)(v>>8);p[1]=(uint8_t)v;return SEGACD_OK;}
+    if(p){p[0]=(uint8_t)(v>>8);p[1]=(uint8_t)v;stored(p,2);return SEGACD_OK;}
     if((cpu==SEGACD_MAIN&&a>=0xA12000u&&a<0xA12030u)||
        (cpu!=SEGACD_MAIN&&a>=0xFF8000u&&a<0xFF8200u)) {
         unsigned reg=a-(cpu==SEGACD_MAIN?0xA12000u:0xFF8000u);
@@ -653,6 +666,7 @@ SegaCDResult segacd_write16(SegaCD *s, SegaCDCpu cpu, uint32_t a, uint16_t v)
         if(mode==3)return SEGACD_UNMAPPED;
         s->word[offset]=(uint8_t)((priority_pixel(old>>4,(v>>8)&15u,mode)<<4)|
             priority_pixel(old&15u,v&15u,mode));
-    } else {s->word[offset]=(uint8_t)(v>>8);s->word[offset+1]=(uint8_t)v;}
+        stored(&s->word[offset],1);
+    } else {s->word[offset]=(uint8_t)(v>>8);s->word[offset+1]=(uint8_t)v;stored(&s->word[offset],2);}
     return SEGACD_OK;
 }

@@ -17,7 +17,6 @@ typedef struct SegaCDAppTitle {
     int (*accept_bios)(const uint8_t *,size_t);
     int (*accept_disc)(const uint8_t *);
     void (*install_services)(SegaCDMachine *,const SegaCDImage *);
-    void (*qualify_regions)(SegaCDMachine *);
     void *(*view_create)(SegaCDMachine *,const SegaCDNativeProgram *);
     int (*view_prepare)(void *,unsigned);
     const uint32_t *(*view_frame)(void *,unsigned *,unsigned *,unsigned *);

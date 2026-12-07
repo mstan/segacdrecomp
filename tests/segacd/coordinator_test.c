@@ -1,10 +1,9 @@
 #include "segacd_coordinator.h"
-#include "dual_main.h"
-#include "dual_sub.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"line %u: %s\n",(unsigned)__LINE__,#x);exit(1);}}while(0)
+extern const RecompModule dual_main_func_module,dual_sub_func_module;
 static uint8_t bios[SEGACD_BIOS_BYTES],ram[65536];static SegaCD cd;static SegaCDCoordinator c;
 static uint32_t stall_on_write;
 static void put32(uint8_t*p,uint32_t v){p[0]=(uint8_t)(v>>24);p[1]=(uint8_t)(v>>16);p[2]=(uint8_t)(v>>8);p[3]=(uint8_t)v;}
@@ -13,19 +12,20 @@ static M68kStepBusResult read16(void*u,uint32_t a,uint16_t*v){uint8_t hi,lo;if(r
 static M68kStepBusResult write8(void*u,uint32_t a,uint8_t v){(void)u;if(a<0xFF0000)return M68K_BUS_FAULT;ram[a&65535]=v;return M68K_BUS_OK;}
 static M68kStepBusResult write16(void*u,uint32_t a,uint16_t v){if(write8(u,a,(uint8_t)(v>>8))!=M68K_BUS_OK)return M68K_BUS_FAULT;M68kStepBusResult r=write8(u,a+1,(uint8_t)v);if(r==M68K_BUS_OK && stall_on_write)segacd_coordinator_main_stall(&c,stall_on_write);return r;}
 static void load(uint8_t*dst,const char*path,size_t bytes){FILE*f=fopen(path,"rb");CHECK(f && fread(dst,1,bytes,f)==bytes && fgetc(f)==EOF && !fclose(f));}
-static void initialize(const char*main_path,const char*sub_path)
+static void initialize_with(const char*main_path,const char*sub_path,int native)
 {
     memset(bios,0,sizeof bios);memset(ram,0,sizeof ram);put32(bios,0xFFFF1800u);put32(bios+4,0x1000);
     put32(bios+30*4,0x1030);
-    load(bios+0x1000,main_path,dual_main_module.image_size);CHECK(segacd_init(&cd,bios,sizeof bios));
+    load(bios+0x1000,main_path,dual_main_func_module.size);CHECK(segacd_init(&cd,bios,sizeof bios));
     put32(cd.prg,0x7FF00);put32(cd.prg+4,0x100);put32(cd.prg+27*4,0x120);
-    load(cd.prg+dual_sub_module.image_base,sub_path,dual_sub_module.image_size);
-    CHECK(dual_main_bind_image(bios+dual_main_module.image_base,dual_main_module.image_size));
-    CHECK(dual_sub_bind_image(cd.prg+dual_sub_module.image_base,dual_sub_module.image_size));
+    load(cd.prg+dual_sub_func_module.base,sub_path,dual_sub_func_module.size);
     M68kStepBus host={read8,read16,write8,write16,read16,0,0,0};CHECK(segacd_coordinator_init(&c,&cd,&host,NULL));
-    static const M68kStepModule *const main_modules[]={&dual_main_module},*const sub_modules[]={&dual_sub_module};
-    CHECK(segacd_coordinator_modules(&c,SEGACD_MAIN,main_modules,1));CHECK(segacd_coordinator_modules(&c,SEGACD_SUB,sub_modules,1));
+    /* One instruction per scheduler step: the checks below observe each. */
+    c.slice_ticks=0;
+    static const RecompModule *const main_modules[]={&dual_main_func_module},*const sub_modules[]={&dual_sub_func_module};
+    if(native){CHECK(segacd_coordinator_native(&c,SEGACD_MAIN,main_modules,1));CHECK(segacd_coordinator_native(&c,SEGACD_SUB,sub_modules,1));}
 }
+static void initialize(const char*main_path,const char*sub_path){initialize_with(main_path,sub_path,1);}
 static uint64_t host_time,host_event;
 static void host_advance(void*u,uint64_t time){(void)u;CHECK(time>=host_time);host_time=time;if(host_event && time>=host_event){host_event=0;segacd_coordinator_main_irq(&c,6);}}
 static uint64_t host_next(void*u){(void)u;return host_event?host_event:UINT64_MAX;}
@@ -43,7 +43,9 @@ int main(int argc,char**argv)
     CHECK(c.cpu[1].state.regs.PC==0x116 && c.cpu[1].state.regs.A[7]==0x7FF00);
     CHECK(c.waits==1 && c.wait_address==0x200000 && (cd.memory_mode&1));
     CHECK(c.cpu[0].state.instructions==4 && c.cpu[1].state.instructions==3);
+    CHECK(c.native[0].stats.native_instructions>0 && c.native[1].stats.native_instructions>0);
     CHECK(c.main_remainder<53693175u);
+    M68kStepState native_end[2]={c.cpu[0].state,c.cpu[1].state};
     /* STOP advances peripherals to a precise deadline with no guest work. */
     uint64_t before_main=c.cpu[0].state.instructions,before_sub=c.cpu[1].state.instructions;
     CHECK(segacd_coordinator_run_until(&c,1000)==M68K_STEP_OK);
@@ -81,11 +83,16 @@ int main(int argc,char**argv)
     CHECK(c.cpu[0].state.regs.PC==0x1030 && c.cpu[0].state.exception_vector==30 && c.cpu[0].state.regs.A[7]==0xFFFF17FAu);
     CHECK(segacd_coordinator_step(&c)==M68K_STEP_OK);
     CHECK(c.cpu[0].state.regs.PC==0x101A && c.cpu[0].state.regs.A[7]==0xFFFF1800u && c.cpu[0].state.regs.SR==0x2000);
-    /* An absent module stops with the actual SUB PC, never skips its program. */
-    initialize(argv[1],argv[2]);CHECK(segacd_coordinator_modules(&c,SEGACD_SUB,NULL,0));
-    M68kStepResult r=M68K_STEP_OK;for(unsigned n=0;n<5 && r==M68K_STEP_OK;++n)r=segacd_coordinator_step(&c);
-    CHECK(r==M68K_STEP_NO_WAIT_HANDLER && c.cpu[1].state.regs.PC==0x100 && c.last_cpu==0);
-    CHECK(c.wait_cpu==1 && c.wait_result==M68K_STEP_MISS);
+    /* Without native modules the counted floor runs the same programs to
+     * the same architectural end state; a miss never stops the machine. */
+    initialize_with(argv[1],argv[2],0);
+    for(unsigned n=0;n<30 && !(c.cpu[0].state.stopped && c.cpu[1].state.stopped);++n)CHECK(segacd_coordinator_step(&c)==M68K_STEP_OK);
+    for(unsigned n=0;n<2;++n) {
+        CHECK(!memcmp(&c.cpu[n].state.regs,&native_end[n].regs,sizeof native_end[n].regs));
+        CHECK(c.cpu[n].state.instructions==native_end[n].instructions && c.cpu[n].state.stopped);
+        CHECK(!c.native[n].stats.native_instructions && c.native[n].stats.floor_instructions==c.cpu[n].state.instructions);
+    }
+    CHECK(c.waits==1 && c.wait_address==0x200000);
     /* The VDP path returns the prior Word RAM word. CPU reads neither delay
      * nor disturb that latch; non-CD DMA sources remain ordinary bus reads. */
     initialize(argv[1],argv[2]);cd.word[0]=0x12;cd.word[1]=0x34;cd.word[2]=0x56;cd.word[3]=0x78;
@@ -169,5 +176,5 @@ int main(int argc,char**argv)
     m68k_step_reset_devices(&c.cpu[SEGACD_MAIN]);CHECK(cancellations==3);
     segacd_coordinator_media(&c,NULL,NULL,NULL,NULL);CHECK(cancellations==4&&!c.media_cancel);
     m68k_step_write8(&c.cpu[SEGACD_SUB],0xFF8001,0);CHECK(cancellations==4);
-    puts("Coordinator CDD packet trace, host cancellation and two native original-ISA programs pass");return 0;
+    puts("Coordinator CDD packet trace, host cancellation and two native module programs (native and floor) pass");return 0;
 }

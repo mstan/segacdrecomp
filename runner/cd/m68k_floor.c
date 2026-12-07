@@ -164,3 +164,4 @@ static void execute(M68kStepContext *ctx)
 }
 M68kStepResult segacd_m68k_floor_step(M68kStepContext *ctx)
 {return m68k_step_execute_live(ctx,execute);}
+void segacd_m68k_floor_operation(M68kStepContext *ctx){execute(ctx);}

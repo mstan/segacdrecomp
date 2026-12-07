@@ -3,14 +3,6 @@ cmake_path(NORMAL_PATH cd_runner)
 include_directories("${genesis_root}/runner")
 find_package(Python3 COMPONENTS Interpreter QUIET)
 
-option(SEGACD_CATALOG_LOOKUP_CACHE "Cache immutable native descriptor discovery, preserving live guards" ON)
-option(SEGACD_OWNED_CODE_SPANS "Resolve current instruction guard ranges through owned memory views" ON)
-option(SEGACD_IMMUTABLE_CODE "Qualified production immutable BIOS leases" ON)
-option(SEGACD_CATALOG_PC_INDEX "Use bounded direct-PC native catalog lookup" ON)
-set_source_files_properties("${cd_runner}/machine.c" PROPERTIES
-    COMPILE_DEFINITIONS "SEGACD_CATALOG_PC_INDEX=$<AND:$<BOOL:${SEGACD_CATALOG_PC_INDEX}>,$<BOOL:${SEGACD_CATALOG_LOOKUP_CACHE}>>")
-set_source_files_properties("${cd_runner}/segacd_coordinator.c" PROPERTIES
-    COMPILE_DEFINITIONS "SEGACD_CATALOG_LOOKUP_CACHE=$<BOOL:${SEGACD_CATALOG_LOOKUP_CACHE}>;SEGACD_OWNED_CODE_SPANS=$<BOOL:${SEGACD_OWNED_CODE_SPANS}>")
 add_library(segacd_devices STATIC "${cd_runner}/segacd.c" "${cd_runner}/rf5c164.c" "${cd_runner}/cdd.c" "${cd_runner}/cdc.c" "${cd_runner}/sector.c" "${cd_runner}/stamp.c" "${cd_runner}/dma.c" "${cd_runner}/fader.c" "${cd_runner}/cdda.c")
 add_library(segacd::devices ALIAS segacd_devices)
 set_target_properties(segacd_devices PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -74,13 +66,18 @@ set_property(SOURCE "${cd_runner}/segacd_coordinator.c" "${cd_runner}/z80_native
   "GENESIS_LLE_BUILD=$<STREQUAL:${cd_execution_profile},lle>")
 
 add_library(segacd_machine STATIC
-  "${cd_runner}/machine.c" "${cd_runner}/z80_native.c" "${cd_runner}/segacd_coordinator.c" "${cd_runner}/program_inputs.c"
+  "${cd_runner}/machine.c" "${cd_runner}/z80_native.c" "${cd_runner}/segacd_coordinator.c" "${cd_runner}/segacd_native.c"
+  "${cd_runner}/program_inputs.c"
   "${genesis_root}/runner/video/genesis_bus.c" "${genesis_root}/runner/video/genesis_vdp.c"
   ${step_runtime_sources})
 add_library(segacd::machine ALIAS segacd_machine)
 target_compile_features(segacd_machine PUBLIC c_std_11)
 target_include_directories(segacd_machine PUBLIC ${step_runtime_includes}
-  "${genesis_root}/external/z80-recomp-core/include" "${genesis_root}/runner" "${genesis_root}/runner/video")
+  "${genesis_root}/external/z80-recomp-core/include" "${genesis_root}/runner" "${genesis_root}/runner/video"
+  "${genesis_root}/runner/include")
+# Native-entry ledger: always on in development builds, off in player builds.
+target_compile_definitions(segacd_machine PUBLIC
+  "SEGACD_NATIVE_LEDGER_ENABLED=$<NOT:$<STREQUAL:${GENESIS_BUILD_PROFILE},release>>")
 target_link_libraries(segacd_machine PUBLIC segacd_devices)
 
 if(BUILD_TESTING)
@@ -103,17 +100,6 @@ if(BUILD_TESTING)
     target_compile_options(genesis_native_register_budget_test PRIVATE -Wall -Wextra -Werror)
   endif()
   add_test(NAME genesis_native_register_budget COMMAND genesis_native_register_budget_test)
-  add_executable(segacd_data_region_test data_region_test.c "${cd_runner}/segacd_coordinator.c"
-    "${genesis_root}/external/m68k-recomp-core/runtime/m68k_step.c")
-  target_include_directories(segacd_data_region_test PRIVATE "${cd_runner}" "${genesis_root}/external/m68k-recomp-core/runtime")
-  target_link_libraries(segacd_data_region_test PRIVATE segacd_devices)
-  target_compile_features(segacd_data_region_test PRIVATE c_std_11)
-  if(MSVC)
-    target_compile_options(segacd_data_region_test PRIVATE /W4 /WX)
-  else()
-    target_compile_options(segacd_data_region_test PRIVATE -Wall -Wextra -Werror)
-  endif()
-  add_test(NAME segacd_data_region COMMAND segacd_data_region_test)
   add_executable(segacd_word_bus_test word_bus_test.c)
   target_link_libraries(segacd_word_bus_test PRIVATE segacd_devices)
   target_compile_features(segacd_word_bus_test PRIVATE c_std_11)
@@ -322,8 +308,6 @@ if(BUILD_TESTING)
   add_executable(segacd_disc_probe disc_probe.c)
   target_link_libraries(segacd_disc_probe PRIVATE segacd_disc_image segacd_devices)
   if(Python3_Interpreter_FOUND)
-    add_test(NAME segacd_native_catalog_compact COMMAND "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/native_catalog_compact_test.py")
     add_test(NAME segacd_disc_converter COMMAND "${Python3_EXECUTABLE}" "${genesis_root}/tools/segacd/test_disc_image.py")
     add_test(NAME segacd_owned_programs COMMAND "${Python3_EXECUTABLE}"
       "${genesis_root}/tools/segacd/test_sgcd_owned_extract.py")
@@ -340,32 +324,14 @@ endif()
 # The host generator and its compiled synthetic output validate the new shared
 # step-emission seam. Cross builds still compile the portable device tests;
 # generated execution tests need a runnable host toolchain.
-if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_BUILD_NATIVE_RUNNER OR SEGACD_BUILD_NATIVE_PROGRAM))
+if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS))
   m68k_recomp_core_sources(step_sources genesis)
   m68k_recomp_core_include_dirs(step_includes genesis)
   if(BUILD_TESTING)
-    add_executable(segacd_catalog_index_test catalog_index_test.c ${step_runtime_sources})
-    target_include_directories(segacd_catalog_index_test PRIVATE ${step_runtime_includes} "${cd_runner}")
-    target_compile_features(segacd_catalog_index_test PRIVATE c_std_11)
-    if(MSVC)
-      target_compile_options(segacd_catalog_index_test PRIVATE /W4 /WX)
-    else()
-      target_compile_options(segacd_catalog_index_test PRIVATE -Wall -Wextra -Werror)
-    endif()
-    add_test(NAME segacd_catalog_index COMMAND segacd_catalog_index_test)
-    add_executable(segacd_native_region_test native_region_test.c ${step_runtime_sources}
-      "${cd_runner}/segacd_coordinator.c")
-    target_include_directories(segacd_native_region_test PRIVATE ${step_runtime_includes} "${cd_runner}")
-    target_link_libraries(segacd_native_region_test PRIVATE segacd_devices)
-    if(MSVC)
-      target_compile_options(segacd_native_region_test PRIVATE /W4 /WX)
-    else()
-      target_compile_options(segacd_native_region_test PRIVATE -Wall -Wextra -Werror)
-    endif()
-    add_test(NAME segacd_native_region COMMAND segacd_native_region_test)
     add_executable(segacd_event_wait_test event_wait_test.c ${step_runtime_sources}
-      "${cd_runner}/segacd_coordinator.c")
-    target_include_directories(segacd_event_wait_test PRIVATE ${step_runtime_includes} "${cd_runner}")
+      "${cd_runner}/segacd_coordinator.c" "${cd_runner}/segacd_native.c")
+    target_include_directories(segacd_event_wait_test PRIVATE ${step_runtime_includes} "${cd_runner}"
+      "${genesis_root}/runner/include")
     target_link_libraries(segacd_event_wait_test PRIVATE segacd_devices)
     target_compile_features(segacd_event_wait_test PRIVATE c_std_11)
     if(MSVC)
@@ -374,16 +340,6 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
       target_compile_options(segacd_event_wait_test PRIVATE -Wall -Wextra -Werror)
     endif()
     add_test(NAME segacd_event_wait COMMAND segacd_event_wait_test)
-    add_executable(segacd_register_spans_test register_spans_test.c ${step_runtime_sources}
-      "${cd_runner}/segacd_coordinator.c")
-    target_include_directories(segacd_register_spans_test PRIVATE ${step_runtime_includes} "${cd_runner}")
-    target_link_libraries(segacd_register_spans_test PRIVATE segacd_devices)
-    if(MSVC)
-      target_compile_options(segacd_register_spans_test PRIVATE /W4 /WX)
-    else()
-      target_compile_options(segacd_register_spans_test PRIVATE -Wall -Wextra -Werror)
-    endif()
-    add_test(NAME segacd_register_spans COMMAND segacd_register_spans_test)
     add_executable(segacd_debug_test debug_test.c "${cd_runner}/debug.c")
     target_include_directories(segacd_debug_test PRIVATE "${cd_runner}" "${genesis_root}/runner/video"
       "${genesis_root}/external/m68k-recomp-core/runtime"
@@ -414,45 +370,6 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
     target_include_directories(segacd_step_semantics_test PRIVATE ${step_runtime_includes})
     target_compile_features(segacd_step_semantics_test PRIVATE c_std_11)
     add_test(NAME segacd_step_semantics COMMAND segacd_step_semantics_test)
-    add_executable(segacd_register_span_emit_test register_span_emit_test.c ${step_sources}
-      "${genesis_root}/recompiler/src/rom_parser.c" "${genesis_root}/recompiler/src/game_config.c"
-      "${genesis_root}/recompiler/src/toml.c")
-    target_include_directories(segacd_register_span_emit_test PRIVATE ${step_includes} "${genesis_root}/recompiler/src")
-    target_compile_features(segacd_register_span_emit_test PRIVATE c_std_11)
-    set(span_output "${CMAKE_CURRENT_BINARY_DIR}/register_spans_generated.c")
-    add_custom_command(OUTPUT "${span_output}"
-      COMMAND segacd_register_span_emit_test "${span_output}"
-      DEPENDS segacd_register_span_emit_test VERBATIM)
-    add_executable(segacd_register_span_semantics_test "${span_output}")
-    target_include_directories(segacd_register_span_semantics_test PRIVATE ${step_runtime_includes})
-    target_compile_features(segacd_register_span_semantics_test PRIVATE c_std_11)
-    add_test(NAME segacd_register_span_semantics COMMAND segacd_register_span_semantics_test)
-    add_executable(segacd_flow_span_emit_test flow_span_emit_test.c ${step_sources}
-      "${genesis_root}/recompiler/src/rom_parser.c" "${genesis_root}/recompiler/src/game_config.c"
-      "${genesis_root}/recompiler/src/toml.c")
-    target_include_directories(segacd_flow_span_emit_test PRIVATE ${step_includes} "${genesis_root}/recompiler/src")
-    target_compile_features(segacd_flow_span_emit_test PRIVATE c_std_11)
-    set(flow_output "${CMAKE_CURRENT_BINARY_DIR}/flow_spans_generated.c")
-    add_custom_command(OUTPUT "${flow_output}"
-      COMMAND segacd_flow_span_emit_test "${flow_output}" "${CMAKE_CURRENT_SOURCE_DIR}/flow_span_harness.c.in"
-      DEPENDS segacd_flow_span_emit_test flow_span_harness.c.in VERBATIM)
-    add_executable(segacd_flow_span_semantics_test "${flow_output}" ${step_runtime_sources})
-    target_include_directories(segacd_flow_span_semantics_test PRIVATE ${step_runtime_includes})
-    target_compile_features(segacd_flow_span_semantics_test PRIVATE c_std_11)
-    add_test(NAME segacd_flow_span_semantics COMMAND segacd_flow_span_semantics_test)
-    add_executable(segacd_owned_rmw_emit_test owned_rmw_emit_test.c ${step_sources}
-      "${genesis_root}/recompiler/src/rom_parser.c" "${genesis_root}/recompiler/src/game_config.c"
-      "${genesis_root}/recompiler/src/toml.c")
-    target_include_directories(segacd_owned_rmw_emit_test PRIVATE ${step_includes} "${genesis_root}/recompiler/src")
-    target_compile_features(segacd_owned_rmw_emit_test PRIVATE c_std_11)
-    set(owned_output "${CMAKE_CURRENT_BINARY_DIR}/owned_rmw_generated.c")
-    add_custom_command(OUTPUT "${owned_output}"
-      COMMAND segacd_owned_rmw_emit_test "${owned_output}" "${CMAKE_CURRENT_SOURCE_DIR}/owned_rmw_harness.c.in" "${owned_output}.tmp"
-      DEPENDS segacd_owned_rmw_emit_test owned_rmw_harness.c.in VERBATIM)
-    add_executable(segacd_owned_rmw_semantics_test "${owned_output}" ${step_runtime_sources})
-    target_include_directories(segacd_owned_rmw_semantics_test PRIVATE ${step_runtime_includes})
-    target_compile_features(segacd_owned_rmw_semantics_test PRIVATE c_std_11)
-    add_test(NAME segacd_owned_rmw_semantics COMMAND segacd_owned_rmw_semantics_test)
     add_executable(segacd_floor_divide_test floor_divide_test.c
       "${genesis_root}/runner/m68k_interp.c"
       "${genesis_root}/external/m68k-recomp-core/common/m68k_decoder.c"
@@ -462,81 +379,57 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
     target_compile_features(segacd_floor_divide_test PRIVATE c_std_11)
     add_test(NAME segacd_floor_divide COMMAND segacd_floor_divide_test)
   endif()
-  add_executable(segacd_module_recompiler "${genesis_root}/recompiler/src/main_step.c"
+  add_executable(segacd_native_recompiler "${genesis_root}/recompiler/src/main_module.c"
     ${step_sources} "${genesis_root}/recompiler/src/rom_parser.c"
     "${genesis_root}/recompiler/src/game_config.c" "${genesis_root}/recompiler/src/toml.c")
-  target_include_directories(segacd_module_recompiler PRIVATE ${step_includes} "${genesis_root}/recompiler/src")
-  target_compile_features(segacd_module_recompiler PRIVATE c_std_11)
+  target_include_directories(segacd_native_recompiler PRIVATE ${step_includes} "${genesis_root}/recompiler/src")
+  target_compile_features(segacd_native_recompiler PRIVATE c_std_11)
   if(NOT TARGET z80_recomp_frontend)
     add_subdirectory("${genesis_root}/external/z80-recomp-core" "${CMAKE_CURRENT_BINARY_DIR}/z80-frontend" EXCLUDE_FROM_ALL)
   endif()
   add_executable(segacd_z80_code_map "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/segacd/z80_code_map.c")
   target_link_libraries(segacd_z80_code_map PRIVATE z80-recomp-core::frontend)
   target_compile_features(segacd_z80_code_map PRIVATE c_std_11)
-  add_executable(segacd_span_recompiler "${genesis_root}/recompiler/src/main_spans.c"
-    ${step_sources} "${genesis_root}/recompiler/src/rom_parser.c"
-    "${genesis_root}/recompiler/src/game_config.c" "${genesis_root}/recompiler/src/toml.c")
-  target_include_directories(segacd_span_recompiler PRIVATE ${step_includes} "${genesis_root}/recompiler/src")
-  target_compile_features(segacd_span_recompiler PRIVATE c_std_11)
   if(BUILD_TESTING)
     add_executable(segacd_module_fixture module_fixture.c)
-    if(Python3_Interpreter_FOUND)
-      add_test(NAME segacd_register_span_catalog
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/register_span_catalog_test.py"
-          "$<TARGET_FILE:segacd_module_recompiler>" "$<TARGET_FILE:segacd_span_recompiler>"
-          "${CMAKE_COMMAND}" "${CMAKE_GENERATOR}")
-      add_test(NAME segacd_owned_native_generation
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/owned_native_generate_test.py"
-          "$<TARGET_FILE:segacd_module_recompiler>" "$<TARGET_FILE:segacd_z80_code_map>")
-      add_test(NAME segacd_entry_file
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/entry_file_test.py"
-          "$<TARGET_FILE:segacd_module_recompiler>")
-      add_test(NAME segacd_covered_entry_file
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/covered_entry_file_test.py"
-          "$<TARGET_FILE:segacd_module_recompiler>")
-      add_test(NAME segacd_byte_index_catalog
-        COMMAND "${CMAKE_COMMAND}" -E env
-          "M68K_STEP_RECOMP=$<TARGET_FILE:segacd_module_recompiler>"
-          "M68K_CATALOG_TEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/catalog-driver-tests"
-          "${Python3_EXECUTABLE}"
-          "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/segacd/test_m68k_catalog.py")
-    endif()
     set(module_dir "${CMAKE_CURRENT_BINARY_DIR}/module-fixtures")
     file(MAKE_DIRECTORY "${module_dir}")
+    file(WRITE "${module_dir}/fixture.entries" "0x1000\n")
+    file(WRITE "${module_dir}/dual_main.entries" "0x1000\n0x1030\n")
+    file(WRITE "${module_dir}/dual_sub.entries" "0xF0\n0x100\n0x120\n")
     set(module_sources)
-    foreach(module IN ITEMS fixture_a fixture_b fixture_delta dual_main dual_sub)
-      list(APPEND module_sources "${module_dir}/${module}_module.c" "${module_dir}/${module}.h")
-      foreach(part RANGE 0 31)
-        if(part LESS 10)
-          set(part "0${part}")
-        endif()
-        list(APPEND module_sources "${module_dir}/${module}_part${part}.c")
-      endforeach()
+    foreach(module IN ITEMS fixture_a fixture_b dual_main dual_sub)
+      list(APPEND module_sources "${module_dir}/${module}_dispatch.c" "${module_dir}/${module}_part00.c")
     endforeach()
     add_custom_command(OUTPUT ${module_sources}
       COMMAND segacd_module_fixture "${module_dir}/a.bin" "${module_dir}/b.bin" "${module_dir}/main.bin" "${module_dir}/sub.bin"
-        "${module_dir}/a-covered.txt"
-      COMMAND segacd_module_recompiler "${module_dir}/a.bin" "${module_dir}" fixture_a 0x1000 0x1000
-      COMMAND segacd_module_recompiler "${module_dir}/b.bin" "${module_dir}" fixture_b 0x1000 --all
-      COMMAND segacd_module_recompiler "${module_dir}/a.bin" "${module_dir}" fixture_delta 0x1000 0x1000
-        --covered-entries-file "${module_dir}/a-covered.txt"
-      COMMAND segacd_module_recompiler "${module_dir}/main.bin" "${module_dir}" dual_main 0x1000 0x1000 0x1030
-      COMMAND segacd_module_recompiler "${module_dir}/sub.bin" "${module_dir}" dual_sub 0xF0 0xF0 0x100 0x120
-      DEPENDS segacd_module_fixture segacd_module_recompiler VERBATIM)
+      COMMAND segacd_native_recompiler "${module_dir}/a.bin" 0x1000 "${module_dir}/fixture.entries" "${module_dir}" fixture_a fixture_a_ 1
+      COMMAND segacd_native_recompiler "${module_dir}/b.bin" 0x1000 "${module_dir}/fixture.entries" "${module_dir}" fixture_b fixture_b_ 1
+      COMMAND segacd_native_recompiler "${module_dir}/main.bin" 0x1000 "${module_dir}/dual_main.entries" "${module_dir}" dual_main dual_main_ 1
+      COMMAND segacd_native_recompiler "${module_dir}/sub.bin" 0xF0 "${module_dir}/dual_sub.entries" "${module_dir}" dual_sub dual_sub_ 1
+      DEPENDS segacd_module_fixture segacd_native_recompiler VERBATIM)
     add_library(segacd_generated_fixture_modules STATIC ${module_sources})
-    target_include_directories(segacd_generated_fixture_modules PUBLIC ${step_runtime_includes} "${module_dir}")
+    target_include_directories(segacd_generated_fixture_modules PUBLIC ${step_runtime_includes}
+      "${cd_runner}" "${genesis_root}/runner/include")
     target_compile_features(segacd_generated_fixture_modules PRIVATE c_std_11)
-    add_executable(segacd_module_test module_test.c ${step_runtime_sources})
-    target_link_libraries(segacd_module_test PRIVATE segacd_generated_fixture_modules)
-    target_include_directories(segacd_module_test PRIVATE ${step_runtime_includes} "${module_dir}")
-    target_compile_features(segacd_module_test PRIVATE c_std_11)
-    add_test(NAME segacd_module COMMAND segacd_module_test "${module_dir}/a.bin" "${module_dir}/b.bin")
+    add_executable(segacd_native_module_test native_module_test.c "${cd_runner}/segacd_native.c" ${step_runtime_sources})
+    target_include_directories(segacd_native_module_test PRIVATE "${cd_runner}" "${genesis_root}/runner/include")
+    target_link_libraries(segacd_native_module_test PRIVATE segacd_generated_fixture_modules segacd_execution_floor)
+    target_compile_features(segacd_native_module_test PRIVATE c_std_11)
+    add_test(NAME segacd_native_module COMMAND segacd_native_module_test "${module_dir}/a.bin" "${module_dir}/b.bin")
+    if(Python3_Interpreter_FOUND)
+      add_test(NAME segacd_native_modules_tool COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/native_modules_test.py" "$<TARGET_FILE:segacd_native_recompiler>")
+      add_test(NAME segacd_owned_captures COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/owned_captures_test.py" "$<TARGET_FILE:segacd_z80_code_map>")
+    endif()
     add_executable(segacd_execution_floor_test execution_floor_test.c ${step_runtime_sources})
-    target_link_libraries(segacd_execution_floor_test PRIVATE segacd_execution_floor segacd_generated_fixture_modules)
-    add_test(NAME segacd_execution_floor COMMAND segacd_execution_floor_test "${module_dir}/a.bin" "${module_dir}/b.bin")
+    target_link_libraries(segacd_execution_floor_test PRIVATE segacd_execution_floor)
+    target_compile_features(segacd_execution_floor_test PRIVATE c_std_11)
+    add_test(NAME segacd_execution_floor COMMAND segacd_execution_floor_test)
     add_executable(segacd_coordinator_test coordinator_test.c ${step_runtime_sources}
-      "${cd_runner}/segacd_coordinator.c")
-    target_include_directories(segacd_coordinator_test PRIVATE "${cd_runner}")
+      "${cd_runner}/segacd_coordinator.c" "${cd_runner}/segacd_native.c")
+    target_include_directories(segacd_coordinator_test PRIVATE "${cd_runner}" "${genesis_root}/runner/include")
     target_link_libraries(segacd_coordinator_test PRIVATE segacd_generated_fixture_modules segacd_devices)
     target_compile_features(segacd_coordinator_test PRIVATE c_std_11)
     if(MSVC)
@@ -546,8 +439,9 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
     endif()
     add_test(NAME segacd_coordinator COMMAND segacd_coordinator_test "${module_dir}/main.bin" "${module_dir}/sub.bin")
     add_executable(segacd_external_bus_test external_bus_test.c ${step_runtime_sources}
-      "${cd_runner}/segacd_coordinator.c")
-    target_include_directories(segacd_external_bus_test PRIVATE ${step_runtime_includes} "${cd_runner}")
+      "${cd_runner}/segacd_coordinator.c" "${cd_runner}/segacd_native.c")
+    target_include_directories(segacd_external_bus_test PRIVATE ${step_runtime_includes} "${cd_runner}"
+      "${genesis_root}/runner/include")
     target_link_libraries(segacd_external_bus_test PRIVATE segacd_devices)
     if(MSVC)
       target_compile_options(segacd_external_bus_test PRIVATE /W4 /WX)
@@ -568,10 +462,11 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
       COMMAND segacd_z80_fixture_generate "${z80_fixture_dir}"
       DEPENDS segacd_z80_fixture_generate VERBATIM)
     add_executable(segacd_z80_native_qa_stop_test z80_native_test.c ${z80_fixture_sources}
-      "${cd_runner}/z80_native.c" "${cd_runner}/segacd_coordinator.c" ${step_runtime_sources})
+      "${cd_runner}/z80_native.c" "${cd_runner}/segacd_coordinator.c" "${cd_runner}/segacd_native.c" ${step_runtime_sources})
     set_property(TARGET segacd_z80_native_qa_stop_test PROPERTY SEGACD_EXECUTION_PROFILE qa-stop)
     target_include_directories(segacd_z80_native_qa_stop_test PRIVATE ${step_runtime_includes}
-      "${genesis_root}/external/z80-recomp-core/include" "${genesis_root}/runner" "${cd_runner}" "${z80_fixture_dir}")
+      "${genesis_root}/external/z80-recomp-core/include" "${genesis_root}/runner" "${genesis_root}/runner/include"
+      "${cd_runner}" "${z80_fixture_dir}")
     target_link_libraries(segacd_z80_native_qa_stop_test PRIVATE segacd_devices)
     if(MSVC)
       target_compile_options(segacd_z80_native_qa_stop_test PRIVATE /W4 /WX)
@@ -582,11 +477,11 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
     add_subdirectory("${genesis_root}/external/m68k-recomp-core/tests/step" "core-step")
 
   endif()
-  # No owned generated catalogs needed for diagnosing the live-code floor.
+  # Floor-only capture probe (exact instruction interleave) for recipe captures.
   add_executable(segacd_bios_floor_probe bios_dual_probe.c "${cd_runner}/bios_services.c" "${cd_runner}/bios_tables.c" ${step_runtime_sources}
-    "${cd_runner}/segacd_coordinator.c" "${genesis_root}/runner/video/genesis_bus.c" "${genesis_root}/runner/video/genesis_vdp.c")
-  target_compile_definitions(segacd_bios_floor_probe PRIVATE SEGACD_BIOS_PROBE_NO_CATALOGS=1)
-  target_include_directories(segacd_bios_floor_probe PRIVATE "${genesis_root}/runner/video")
+    "${cd_runner}/segacd_coordinator.c" "${cd_runner}/segacd_native.c"
+    "${genesis_root}/runner/video/genesis_bus.c" "${genesis_root}/runner/video/genesis_vdp.c")
+  target_include_directories(segacd_bios_floor_probe PRIVATE "${genesis_root}/runner/video" "${genesis_root}/runner/include")
   target_link_libraries(segacd_bios_floor_probe PRIVATE segacd_devices segacd_disc_image segacd_execution_floor)
   if(BUILD_TESTING AND Python3_Interpreter_FOUND)
     add_test(NAME segacd_probe_pc_roots COMMAND "${Python3_EXECUTABLE}"
@@ -610,281 +505,6 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
   endfunction()
   segacd_probe_z80(segacd_bios_floor_probe)
 
-  # Deliberately opt-in private-input bring-up, outside the synthetic CTest set.
-  set(SEGACD_BIOS_PROBE_MODULE_DIR "" CACHE PATH "Private generated segacd_bios module directory")
-  if(SEGACD_BIOS_PROBE_MODULE_DIR)
-    set(bios_sources "${SEGACD_BIOS_PROBE_MODULE_DIR}/segacd_bios_module.c")
-    foreach(part RANGE 0 31)
-      if(part LESS 10)
-        set(part "0${part}")
-      endif()
-      list(APPEND bios_sources "${SEGACD_BIOS_PROBE_MODULE_DIR}/segacd_bios_part${part}.c")
-    endforeach()
-    add_executable(segacd_bios_probe bios_probe.c ${bios_sources} ${step_runtime_sources}
-      "${genesis_root}/runner/video/genesis_bus.c" "${genesis_root}/runner/video/genesis_vdp.c")
-    target_link_libraries(segacd_bios_probe PRIVATE segacd_devices)
-    target_include_directories(segacd_bios_probe PRIVATE "${SEGACD_BIOS_PROBE_MODULE_DIR}"
-      ${step_runtime_includes} "${cd_runner}" "${genesis_root}/runner/video")
-    target_compile_features(segacd_bios_probe PRIVATE c_std_11)
-    set(SEGACD_BIOS_PROBE_SUB_MODULE_DIR "" CACHE PATH "Private original SUB program module directory")
-    set(SEGACD_BIOS_PROBE_RAM_MODULE_DIR "" CACHE PATH "Private original main RAM module directory")
-    if(SEGACD_BIOS_PROBE_SUB_MODULE_DIR AND SEGACD_BIOS_PROBE_RAM_MODULE_DIR)
-      set(SEGACD_BIOS_PROBE_EXTRA_MAIN_MODULES "" CACHE STRING
-        "Semicolon-separated private AOT modules as absolute-directory|prefix entries")
-      set(SEGACD_BIOS_PROBE_EXTRA_SUB_MODULES "" CACHE STRING
-        "Semicolon-separated private AOT modules as absolute-directory|prefix entries")
-      set(dual_sources ${bios_sources})
-      foreach(pair IN ITEMS sub ram)
-        if(pair STREQUAL "sub")
-          set(module_path "${SEGACD_BIOS_PROBE_SUB_MODULE_DIR}")
-          set(module_prefix segacd_sub)
-        else()
-          set(module_path "${SEGACD_BIOS_PROBE_RAM_MODULE_DIR}")
-          set(module_prefix segacd_main_ram)
-        endif()
-        list(APPEND dual_sources "${module_path}/${module_prefix}_module.c")
-        foreach(part RANGE 0 31)
-          if(part LESS 10)
-            set(part "0${part}")
-          endif()
-          list(APPEND dual_sources "${module_path}/${module_prefix}_part${part}.c")
-        endforeach()
-      endforeach()
-
-      # Optional private overlays can be compiled into this probe without a
-      # per-overlay cache variable. The generated registry header contains
-      # declarations and comma-prefixed entries for bios_dual_probe.c to append
-      # to its existing module arrays; it does not alter source-byte guards.
-      set(extra_main_module_declarations "")
-      set(extra_sub_module_declarations "")
-      set(extra_main_module_entries "")
-      set(extra_sub_module_entries "")
-      set(extra_all_prefixes)
-      set(extra_all_paths)
-      foreach(extra_cpu IN ITEMS MAIN SUB)
-        set(extra_var "SEGACD_BIOS_PROBE_EXTRA_${extra_cpu}_MODULES")
-        if(extra_cpu STREQUAL "MAIN")
-          set(extra_declarations_var extra_main_module_declarations)
-          set(extra_entries_var extra_main_module_entries)
-        else()
-          set(extra_declarations_var extra_sub_module_declarations)
-          set(extra_entries_var extra_sub_module_entries)
-        endif()
-        set(extra_seen_prefixes)
-        set(extra_seen_paths)
-        foreach(extra_entry IN LISTS ${extra_var})
-          string(REPLACE "|" ";" extra_fields "${extra_entry}")
-          list(LENGTH extra_fields extra_field_count)
-          if(NOT extra_field_count EQUAL 2)
-            message(FATAL_ERROR
-              "${extra_var} entry must be an absolute-directory|prefix pair: '${extra_entry}'")
-          endif()
-          list(GET extra_fields 0 extra_path)
-          list(GET extra_fields 1 extra_prefix)
-          if(NOT IS_ABSOLUTE "${extra_path}" OR NOT IS_DIRECTORY "${extra_path}")
-            message(FATAL_ERROR "${extra_var} module directory must exist and be absolute: '${extra_path}'")
-          endif()
-          if(NOT extra_prefix MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
-            message(FATAL_ERROR "${extra_var} prefix is not a C identifier: '${extra_prefix}'")
-          endif()
-          list(FIND extra_seen_prefixes "${extra_prefix}" extra_prefix_index)
-          if(NOT extra_prefix_index EQUAL -1)
-            list(GET extra_seen_paths ${extra_prefix_index} previous_path)
-            if(NOT "${previous_path}" STREQUAL "${extra_path}")
-              message(FATAL_ERROR
-                "${extra_var} repeats symbol prefix '${extra_prefix}' with different directories")
-            endif()
-            continue()
-          endif()
-          list(APPEND extra_seen_prefixes "${extra_prefix}")
-          list(APPEND extra_seen_paths "${extra_path}")
-          set(extra_module "${extra_prefix}_module")
-          set(extra_module_c "${extra_path}/${extra_module}.c")
-          if(NOT EXISTS "${extra_module_c}" OR NOT EXISTS "${extra_path}/${extra_prefix}.h")
-            message(FATAL_ERROR
-              "${extra_var} entry lacks ${extra_module}.c or ${extra_prefix}.h in '${extra_path}'")
-          endif()
-          list(FIND extra_all_prefixes "${extra_prefix}" all_prefix_index)
-          if(NOT all_prefix_index EQUAL -1)
-            list(GET extra_all_paths ${all_prefix_index} previous_path)
-            if(NOT "${previous_path}" STREQUAL "${extra_path}")
-              message(FATAL_ERROR
-                "extra main/sub module prefix '${extra_prefix}' names different directories")
-            endif()
-          else()
-            list(APPEND extra_all_prefixes "${extra_prefix}")
-            list(APPEND extra_all_paths "${extra_path}")
-            list(APPEND dual_sources "${extra_module_c}")
-            foreach(part RANGE 0 31)
-              if(part LESS 10)
-                set(part "0${part}")
-              endif()
-              set(part_c "${extra_path}/${extra_prefix}_part${part}.c")
-              if(NOT EXISTS "${part_c}")
-                message(FATAL_ERROR "${extra_var} entry lacks generated part '${part_c}'")
-              endif()
-              list(APPEND dual_sources "${part_c}")
-            endforeach()
-          endif()
-          string(APPEND ${extra_declarations_var}
-            "extern M68kStepModule ${extra_module};\n")
-          string(APPEND ${extra_entries_var} ", &${extra_module}")
-        endforeach()
-      endforeach()
-      set(extra_registry_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
-      get_filename_component(native_input_bundle "${SEGACD_BIOS_PROBE_MODULE_DIR}/../../.." ABSOLUTE)
-      file(MAKE_DIRECTORY "${extra_registry_dir}")
-      set(extra_registry_header "${extra_registry_dir}/segacd_bios_extra_modules.h")
-      configure_file(bios_extra_modules.h.in "${extra_registry_header}" @ONLY)
-
-      add_executable(segacd_bios_dual_probe bios_dual_probe.c "${cd_runner}/bios_services.c" "${cd_runner}/bios_tables.c" ${dual_sources} ${step_runtime_sources}
-        "${cd_runner}/segacd_coordinator.c"
-        "${genesis_root}/runner/video/genesis_bus.c" "${genesis_root}/runner/video/genesis_vdp.c")
-      target_include_directories(segacd_bios_dual_probe PRIVATE "${SEGACD_BIOS_PROBE_MODULE_DIR}"
-        "${SEGACD_BIOS_PROBE_SUB_MODULE_DIR}" "${SEGACD_BIOS_PROBE_RAM_MODULE_DIR}"
-        "${extra_registry_dir}"
-        ${step_runtime_includes} "${cd_runner}" "${genesis_root}/runner/video")
-      target_compile_features(segacd_bios_dual_probe PRIVATE c_std_11)
-      target_link_libraries(segacd_bios_dual_probe PRIVATE segacd_devices segacd_disc_image segacd_execution_floor)
-      if(EXISTS "${native_input_bundle}/segacd_native_bindings.h")
-        target_sources(segacd_bios_dual_probe PRIVATE "${cd_runner}/program_inputs.c")
-        target_include_directories(segacd_bios_dual_probe PRIVATE "${native_input_bundle}")
-        target_compile_definitions(segacd_bios_dual_probe PRIVATE SEGACD_NATIVE_INPUT_BINDINGS=1)
-      endif()
-      segacd_probe_z80(segacd_bios_dual_probe)
-      set(SEGACD_BIOS_PROBE_SUB_PATCH_MODULE_DIR "" CACHE PATH "Private SUB runtime-written handler module directory")
-      if(SEGACD_BIOS_PROBE_SUB_PATCH_MODULE_DIR)
-        set(patch_sources "${SEGACD_BIOS_PROBE_SUB_PATCH_MODULE_DIR}/segacd_sub_patch_module.c")
-        foreach(part RANGE 0 31)
-          if(part LESS 10)
-            set(part "0${part}")
-          endif()
-          list(APPEND patch_sources "${SEGACD_BIOS_PROBE_SUB_PATCH_MODULE_DIR}/segacd_sub_patch_part${part}.c")
-        endforeach()
-        target_sources(segacd_bios_dual_probe PRIVATE ${patch_sources})
-        target_include_directories(segacd_bios_dual_probe PRIVATE "${SEGACD_BIOS_PROBE_SUB_PATCH_MODULE_DIR}")
-        target_compile_definitions(segacd_bios_dual_probe PRIVATE SEGACD_BIOS_PROBE_SUB_PATCH=1)
-      endif()
-      # Original disc-loaded bootstrap catalogs are private generated inputs.
-      # They describe source bytes; the running BIOS must load those bytes.
-      foreach(cpu IN ITEMS MAIN SUB)
-        set(SEGACD_BIOS_PROBE_BOOT_${cpu}_MODULE_DIR "" CACHE PATH
-          "Private original disc boot ${cpu} module directory")
-        if(SEGACD_BIOS_PROBE_BOOT_${cpu}_MODULE_DIR)
-          string(TOLOWER "${cpu}" cpu_lower)
-          set(boot_path "${SEGACD_BIOS_PROBE_BOOT_${cpu}_MODULE_DIR}")
-          set(boot_prefix "segacd_boot_${cpu_lower}")
-          set(boot_sources "${boot_path}/${boot_prefix}_module.c")
-          foreach(part RANGE 0 31)
-            if(part LESS 10)
-              set(part "0${part}")
-            endif()
-            list(APPEND boot_sources "${boot_path}/${boot_prefix}_part${part}.c")
-          endforeach()
-          target_sources(segacd_bios_dual_probe PRIVATE ${boot_sources})
-          target_include_directories(segacd_bios_dual_probe PRIVATE "${boot_path}")
-          target_compile_definitions(segacd_bios_dual_probe PRIVATE
-            SEGACD_BIOS_PROBE_BOOT_${cpu}=1)
-        endif()
-      endforeach()
-
-      if(SEGACD_BUILD_NATIVE_RUNNER OR SEGACD_BUILD_NATIVE_PROGRAM)
-        if(NOT SEGACD_BIOS_PROBE_Z80_MODULE_DIR)
-          message(FATAL_ERROR "The native runner requires a generated Z80 module")
-        endif()
-        enable_language(CXX)
-        if(WIN32)
-          if(NOT SDL2_DIR)
-            set(SDL2_DIR "${genesis_root}/runner/external/SDL2/SDL2-2.28.5/cmake")
-          endif()
-          find_package(SDL2 REQUIRED CONFIG NO_DEFAULT_PATH PATHS "${SDL2_DIR}")
-        else()
-          find_package(SDL2 REQUIRED)
-        endif()
-        # Reuse the Genesis MinGW import libraries and runtime staging policy.
-        set(GENESIS_RUNNER_ENGINE_ROOT "${genesis_root}")
-        include("${genesis_root}/cmake/GenesisRecompWindows.cmake")
-        get_target_property(native_catalog_sources segacd_bios_dual_probe SOURCES)
-        list(FILTER native_catalog_sources EXCLUDE REGEX "(bios_dual_probe|bios_services|bios_tables|program_inputs|segacd_coordinator|genesis_bus|genesis_vdp|z80_native|m68k_step)\\.c$")
-        get_target_property(native_includes segacd_bios_dual_probe INCLUDE_DIRECTORIES)
-        get_target_property(native_definitions segacd_bios_dual_probe COMPILE_DEFINITIONS)
-        # Keep large catalogs out of archive-member offset handling. Compile
-        # each generated unit at the Release optimization level; whole-program
-        # IPO combines all these catalogs in one large in-memory analysis.
-        add_library(segacd_owned_native_program OBJECT ${native_catalog_sources})
-        set_property(TARGET segacd_owned_native_program PROPERTY GENESIS_NATIVE_IPO_DISABLED TRUE)
-        target_include_directories(segacd_owned_native_program PRIVATE ${native_includes})
-        target_compile_features(segacd_owned_native_program PRIVATE c_std_11)
-        if(SEGACD_BUILD_NATIVE_PROGRAM AND NOT SEGACD_BUILD_NATIVE_RUNNER)
-          # The companion provider links this library through add_title.
-          include("${genesis_root}/cmake/GenesisRecompOptimization.cmake")
-          foreach(native_target segacd_owned_native_program segacd_machine segacd_devices segacd_disc_image)
-            genesisrecomp_native_optimization(${native_target})
-          endforeach()
-          return()
-        endif()
-        if(NOT SEGACD_GAME_TARGET OR NOT SEGACD_GAME_SOURCES)
-          message(FATAL_ERROR "A native runner requires SEGACD_GAME_TARGET and SEGACD_GAME_SOURCES from its consumer.")
-        endif()
-        add_executable(${SEGACD_GAME_TARGET} ${SEGACD_GAME_SOURCES}
-          "${cd_runner}/bios_services.c" "${cd_runner}/bios_tables.c"
-          "${cd_runner}/backup.c" "${cd_runner}/audio_mix.c" "${cd_runner}/audio_native.c" "${cd_runner}/debug.c"
-          "${genesis_root}/runner/video/genesis_raster_jobs.c" "${genesis_root}/runner/video/genesis_hd_gpu.c"
-          "${genesis_root}/runner/audio.c" "${genesis_root}/runner/engine_worker.c" "${genesis_root}/runner/host_stream.c" "${genesis_root}/runner/persist_writer.c" "${genesis_root}/runner/host_atomic_file.c"
-          "${genesis_root}/runner/audio/sn76489.c" "${genesis_root}/runner/audio/ym2612_ymfm.cpp"
-          "${genesis_root}/runner/external/ymfm/src/ymfm_opn.cpp" "${genesis_root}/runner/external/ymfm/src/ymfm_ssg.cpp"
-          "${genesis_root}/runner/external/ymfm/src/ymfm_adpcm.cpp" "${genesis_root}/runner/external/ymfm/src/ymfm_pcm.cpp")
-        include("${cd_runner}/recomp_ui.cmake")
-        segacd_target_recomp_ui(${SEGACD_GAME_TARGET})
-        target_include_directories(${SEGACD_GAME_TARGET} PRIVATE ${native_includes} "${genesis_root}/runner" "${genesis_root}/runner/include"
-          "${genesis_root}/runner/external/ymfm/src" "${genesis_root}/runner/video" "${cd_runner}" "${native_input_bundle}")
-        foreach(sdl_include IN LISTS SDL2_INCLUDE_DIRS)
-          get_filename_component(sdl_name "${sdl_include}" NAME)
-          if(sdl_name STREQUAL "SDL2")
-            get_filename_component(sdl_parent "${sdl_include}" DIRECTORY)
-            target_include_directories(${SEGACD_GAME_TARGET} PRIVATE "${sdl_parent}")
-          endif()
-        endforeach()
-        option(GENESIS_ENGINE_WORKERS "Build optional persistent host workers" ON)
-        target_compile_definitions(${SEGACD_GAME_TARGET} PRIVATE ${native_definitions} _CRT_SECURE_NO_WARNINGS
-          SEGACD_IMMUTABLE_CODE=$<BOOL:${SEGACD_IMMUTABLE_CODE}>
-          GENESIS_HD_JOBS=1
-          GENESIS_ENGINE_WORKERS=$<BOOL:${GENESIS_ENGINE_WORKERS}>)
-        target_compile_definitions(segacd_machine PRIVATE _CRT_SECURE_NO_WARNINGS GENESIS_HD_JOBS=1
-          GENESIS_ENGINE_WORKERS=$<BOOL:${GENESIS_ENGINE_WORKERS}>)
-        target_compile_features(${SEGACD_GAME_TARGET} PRIVATE c_std_11 cxx_std_17)
-        set(SEGACD_COMPACT_CATALOG_DIR "" CACHE PATH "Qualified generic compact catalog metadata; empty retains the original registry")
-        if(SEGACD_COMPACT_CATALOG_DIR)
-          if(NOT EXISTS "${SEGACD_COMPACT_CATALOG_DIR}/native_catalog_manifest.json" OR
-             NOT EXISTS "${SEGACD_COMPACT_CATALOG_DIR}/native_catalog_registry.h")
-            message(FATAL_ERROR "Compact catalog bundle is incomplete; regenerate with tools/native_catalog_compact.py")
-          endif()
-          include("${SEGACD_COMPACT_CATALOG_DIR}/native_catalog_sources.cmake")
-          target_sources(${SEGACD_GAME_TARGET} PRIVATE ${GENESIS_COMPACT_CATALOG_SOURCES})
-          target_include_directories(${SEGACD_GAME_TARGET} PRIVATE "${SEGACD_COMPACT_CATALOG_DIR}")
-          target_compile_definitions(${SEGACD_GAME_TARGET} PRIVATE GENESIS_COMPACT_NATIVE_CATALOGS=1)
-        endif()
-        target_link_libraries(${SEGACD_GAME_TARGET} PRIVATE segacd_owned_native_program segacd_machine segacd_disc_image SDL2::SDL2)
-        target_link_libraries(${SEGACD_GAME_TARGET} PRIVATE recomp-audio::core recomp-persistence-core::core sega-psg::core retro-runtime::presentation recomp-input::core recomp-diagnostics-core::core)
-        include("${genesis_root}/cmake/GenesisRecompOptimization.cmake")
-        foreach(native_target ${SEGACD_GAME_TARGET} segacd_owned_native_program segacd_machine segacd_devices segacd_disc_image)
-          genesisrecomp_native_optimization(${native_target})
-        endforeach()
-        if(TARGET SDL2::SDL2main)
-          target_link_libraries(${SEGACD_GAME_TARGET} PRIVATE SDL2::SDL2main)
-        endif()
-        if(NOT WIN32)
-          target_link_libraries(${SEGACD_GAME_TARGET} PRIVATE m)
-        else()
-          target_link_libraries(${SEGACD_GAME_TARGET} PRIVATE ws2_32)
-          set_target_properties(${SEGACD_GAME_TARGET} PROPERTIES WIN32_EXECUTABLE TRUE)
-          add_custom_command(TARGET ${SEGACD_GAME_TARGET} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "$<TARGET_FILE:SDL2::SDL2>" "$<TARGET_FILE_DIR:${SEGACD_GAME_TARGET}>" VERBATIM)
-          genesisrecomp_windows_runtime(${SEGACD_GAME_TARGET})
-        endif()
-      endif()
-    endif()
-  endif()
 endif()
 
 if(BUILD_TESTING)

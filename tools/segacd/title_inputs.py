@@ -10,9 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import shutil
-import native_catalog_build
-import owned_native_generate
-import runtime_sources
+import owned_inputs
 from shared_media import disc_image
 
 
@@ -43,83 +41,36 @@ def prepare(request):
         disc=disc_image.prepare_cached(disc,work/'owned-inputs')
     if disc.suffix.lower()!='.sgcd':raise ValueError('Select an SGCD image or the original CUE/BIN set')
     recipe_path=(title/manifest['native_recipe']).resolve(strict=True)
-    catalogs=work/'catalogs';tools=work/'tools';z80_build=work/'z80-frontend'
+    native=work/'native';tools=work/'tools';z80_build=work/'z80-frontend'
     frontend=(title/manifest['z80_frontend']).resolve(strict=True)
-    def revision(path):
-        return subprocess.check_output(['git','-C',str(path),'rev-parse','HEAD'],text=True).strip()
-    def retained_source(directory,source):
-        cache=directory/'CMakeCache.txt'
-        if cache.is_file():
-            for line in cache.read_text().splitlines():
-                if line.startswith('CMAKE_HOME_DIRECTORY:INTERNAL='):
-                    retained=Path(line.split('=',1)[1])
-                    if revision(retained)!=revision(source) or subprocess.check_output(
-                            ['git','-C',str(retained),'status','--porcelain','--untracked-files=no'],text=True).strip():
-                        raise ValueError('Retained generator source differs from the pinned engine')
-                    return retained
-        return source
-    identity={'engine':revision(engine),'genesis':revision(genesis),'z80_frontend':revision(frontend)}
-    def generator_hashes():
-        result={}
-        for directory,name in ((tools,'segacd_module_recompiler'),(tools,'segacd_bios_floor_probe'),
-                               (tools,'segacd_z80_code_map'),(z80_build,'SmsRecomp')):
-            try:result[name]=native_catalog_build.sha256_file(executable(directory,name))
-            except ValueError:result[name]=None
-        return result
-    identity['executables']=generator_hashes()
-    provenance=catalogs/'generation-provenance.json'
-    previous=json.loads(provenance.read_text(encoding='utf-8')) if provenance.is_file() else {}
-    regenerate=(previous.get('generator_identity')!=identity or
-                previous.get('recipe_sha256')!=native_catalog_build.sha256_file(recipe_path))
-    if regenerate:
-        # Keep a retained CMake source path when it is the exact same clean
-        # engine revision; changing only its spelling would discard caches.
-        tool_source=retained_source(tools,engine)
-        run([cmake,'-S',tool_source,'-B',tools,'-G','Ninja','-DBUILD_TESTING=OFF',
-            '-DCMAKE_BUILD_TYPE=Release','-DGENESIS_BUILD_PROFILE=quick'])
-        run([cmake,'--build',tools,'--target','segacd_module_recompiler','segacd_bios_floor_probe',
-            'segacd_z80_code_map','--parallel',jobs])
-        run([cmake,'-S',retained_source(z80_build,frontend/'recompiler'),'-B',z80_build,'-G','Ninja',
-            '-DCMAKE_BUILD_TYPE=Release','-DRECOMP_SHARED_CORE_ROOT='+str(genesis/'external')])
-        run([cmake,'--build',z80_build,'--target','SmsRecomp','--parallel',jobs])
-        run([sys.executable,engine/'tools/segacd/owned_native_generate.py',
-            '--recipe',recipe_path,'--source-root',tool_source,'--bios',bios,'--disc',disc,
-            '--generator',executable(tools,'segacd_module_recompiler'),
-            '--probe',executable(tools,'segacd_bios_floor_probe'),
-            '--z80-generator',executable(z80_build,'SmsRecomp'),
-            '--z80-decoder',executable(tools,'segacd_z80_code_map'),
-            '--output-dir',catalogs,'--cmake',cmake,'--parallel',jobs,'--resume','--refresh-generator'])
-        refreshed=json.loads(provenance.read_text(encoding='utf-8'))
-        identity['executables']=generator_hashes()
-        refreshed['generator_identity']=identity
-        provenance.write_text(json.dumps(refreshed,indent=2)+'\n',encoding='utf-8')
-    report=json.loads((catalogs/'generation-provenance.json').read_text(encoding='utf-8'))
-    if report['recipe_sha256']!=native_catalog_build.sha256_file(recipe_path):
-        raise ValueError('Retained catalog recipe differs; select its matching catalog workspace')
-    inventory=json.loads((catalogs/'owned-programs/owned-program-manifest.json').read_text(encoding='utf-8'))
-    inventory['_bios_sha256']=report['owned_inputs']['bios_sha256']
-    z80_dir=next(Path(row.split('|')[1]) for row in (catalogs/'base-catalogs.txt').read_text().splitlines()
-                 if row.startswith('Z80|'))
-    z80_header=next(z80_dir.glob('*_step.h'))
-    runtime_sources.write_runtime_sources(catalogs,report['m68k_catalogs'],
-        owned_native_generate.load_recipe(recipe_path)['images'],inventory,disc,
-        {'generated':{'header':{'path':str(z80_header)}}})
+    seeds=(title/manifest['native_seeds']).resolve(strict=True) if manifest.get('native_seeds') else None
+    # Host generators: incremental builds of the pinned engine. Every
+    # generated module is content-keyed, so unchanged modules are reused.
+    run([cmake,'-S',engine,'-B',tools,'-G','Ninja','-DBUILD_TESTING=OFF','-DSEGACD_BUILD_TOOLS=ON',
+        '-DCMAKE_BUILD_TYPE=Release','-DGENESIS_BUILD_PROFILE=quick'])
+    run([cmake,'--build',tools,'--target','segacd_native_recompiler','segacd_bios_floor_probe',
+        'segacd_z80_code_map','--parallel',jobs])
+    run([cmake,'-S',frontend/'recompiler','-B',z80_build,'-G','Ninja',
+        '-DCMAKE_BUILD_TYPE=Release','-DRECOMP_SHARED_CORE_ROOT='+str(genesis/'external')])
+    run([cmake,'--build',z80_build,'--target','SmsRecomp','--parallel',jobs])
+    command=[sys.executable,engine/'tools/segacd/native_modules.py',
+        '--recipe',recipe_path,'--bios',bios,'--disc',disc,
+        '--generator',executable(tools,'segacd_native_recompiler'),
+        '--probe',executable(tools,'segacd_bios_floor_probe'),
+        '--z80-generator',executable(z80_build,'SmsRecomp'),
+        '--z80-decoder',executable(tools,'segacd_z80_code_map'),
+        '--source-root',engine,'--cmake',cmake,'--output-dir',native,'--parallel',jobs]
+    if seeds:command+=['--seeds',seeds]
+    run(command)
     if manifest.get('blank_backup'):
         seed=manifest['blank_backup']
-        source=catalogs/'captures'/seed['profile']/seed['relative_file']
-        if not source.resolve().is_relative_to((catalogs/'captures').resolve()) or (
-                source.stat().st_size!=8192 or native_catalog_build.sha256_file(source)!=seed['sha256']):
+        source=native/'captures'/seed['profile']/seed['relative_file']
+        if not source.resolve().is_relative_to((native/'captures').resolve()) or (
+                source.stat().st_size!=8192 or owned_inputs.sha256_file(source)!=seed['sha256']):
             raise ValueError('The empty backup seed is not qualified')
         shutil.copyfile(source,build/'segacd-empty-backup.brm')
-    if os.name=='nt':sdl=genesis/'runner/external/SDL2/SDL2-2.28.5/cmake'
-    else:sdl=Path(subprocess.check_output(['pkg-config','--variable=libdir','sdl2'],text=True).strip())/'cmake/SDL2'
-    run([sys.executable,engine/'tools/segacd/native_catalog_build.py','--source-root',engine,
-        '--consumer-root',title,'--bios',bios,'--disc',disc,
-        '--catalog-manifest',catalogs/'catalog-manifest.json','--base-catalogs',catalogs/'base-catalogs.txt',
-        '--append-overlays',catalogs/'append-overlays.txt','--build-dir',build,'--sdl2-dir',sdl,
-        '--profile',request['profile'],'--no-canonicalize-catalogs'])
     program=next(p for p in manifest['programs'] if p['target']==request['programs'][0])
-    return {'cmake_args':['-C'+str(build/'segacd-native-initial-cache.cmake'),
+    return {'cmake_args':['-DSEGACD_NATIVE_DIR='+str(native),
         '-DGENESIS_BUILD_ROM_'+program['prefix']+'='+str(disc)]}
 
 

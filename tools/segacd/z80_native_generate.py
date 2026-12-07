@@ -99,7 +99,19 @@ def _audit_generated_c(path: Path, expected_pc_bytes: Sequence[set[int]] | None 
     # executable cases, byte guards, miss calls, or forbidden fallback calls.
     code = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.DOTALL)
     code = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', "", code)
-    case_values = [int(value, 16) for value in re.findall(r"^\s*case\s+0x([0-9A-Fa-f]{4})\s*:", code, re.MULTILINE)]
+    # SmsRecomp emits one static function per PC plus a constant PC table;
+    # outputs retained from older generators hold one switch case per PC.
+    if "sonic_cd_z80_pc_table[s->pc]" in code:
+        start = r"^static void sonic_cd_z80_at_([0-9A-Fa-f]{4})\(Z80State \*s\)"
+        table = re.findall(r"\[0x([0-9A-Fa-f]{4})\]\s*=\s*sonic_cd_z80_at_([0-9A-Fa-f]{4})\s*,", code)
+        if len(table) != MIRRORED_BYTES or any(pc != target for pc, target in table) or \
+                {int(pc, 16) for pc, _ in table} != set(range(MIRRORED_BYTES)):
+            raise GenerationError("generated catalog PC table does not map exactly 0x4000 PCs to their own operations")
+    elif "switch (s->pc)" in code:
+        start = r"^\s*case\s+0x([0-9A-Fa-f]{4})\s*:"
+    else:
+        raise GenerationError("generated catalog is missing the flat PC dispatch")
+    case_values = [int(value, 16) for value in re.findall(start, code, re.MULTILINE)]
     case_pcs = set(case_values)
     expected_pcs = set(range(MIRRORED_BYTES))
     if len(case_values) != MIRRORED_BYTES or case_pcs != expected_pcs:
@@ -115,7 +127,7 @@ def _audit_generated_c(path: Path, expected_pc_bytes: Sequence[set[int]] | None 
     if expected_pc_bytes is not None:
         if len(expected_pc_bytes) != MIRRORED_BYTES:
             raise GenerationError("expected byte-guard map must contain exactly 0x4000 PCs")
-        case_starts = list(re.finditer(r"^\s*case\s+0x([0-9A-Fa-f]{4})\s*:", code, re.MULTILINE))
+        case_starts = list(re.finditer(start, code, re.MULTILINE))
         for index, match in enumerate(case_starts):
             pc = int(match.group(1), 16)
             block_end = case_starts[index + 1].start() if index + 1 < len(case_starts) else len(code)
@@ -136,8 +148,6 @@ def _audit_generated_c(path: Path, expected_pc_bytes: Sequence[set[int]] | None 
                 raise GenerationError(f"PC 0x{pc:04X} lacks input-byte native guards (missing={missing_text or 'all'})")
     if "interpreter" in code.lower() or "fallback" in code.lower():
         raise GenerationError("generated catalog contains an interpreter/fallback call")
-    if "switch (s->pc)" not in code:
-        raise GenerationError("generated catalog is missing the flat PC dispatch")
     crc_match = re.search(r"sonic_cd_z80_code_crc32\s*=\s*0x([0-9A-Fa-f]{8})", code)
     size_match = re.search(r"sonic_cd_z80_code_size\s*=\s*0x([0-9A-Fa-f]+)", code)
     if not crc_match or not size_match or int(size_match.group(1), 16) != MIRRORED_BYTES:

@@ -99,6 +99,13 @@ static void test_rational_clock_and_hold_reset(void)
     CHECK(z80.irq_pending==0 && z80.time==coordinator.device_time && z80.remainder==0);
 }
 
+/* Sub instructions retired: the synthetic program is instruction overlays,
+ * plus anything native or floor. */
+static unsigned long long sub_steps(void)
+{
+    const SegaCDNativeStats *s=&coordinator.native[SEGACD_SUB].stats;
+    return (unsigned long long)(coordinator.overlay_steps[SEGACD_SUB]+s->native_instructions+s->floor_instructions);
+}
 static void init_ldi_state(void)
 {
     z80.state.a=0x3C;z80.state.f=0xC1;z80.state.h=0x01;z80.state.l=0x00;
@@ -109,10 +116,10 @@ static void test_generated_ldi_wait_and_no_replay(void)
 {
     static const uint8_t ldi[]={0xED,0xA0,0,0};
     setup(ldi,sizeof ldi,1,1);init_ldi_state();
-    {SegaCDZ80Result r=segacd_z80_step(&z80);if(r!=SEGACD_Z80_OK)fprintf(stderr,"LDI result=%u bus=%u pc=%04X time=%llu device=%llu word=%02X mode=%u substeps=%llu\n",(unsigned)r,(unsigned)z80.bus_result,z80.state.pc,(unsigned long long)z80.time,(unsigned long long)coordinator.device_time,cd.word[0],cd.memory_mode,(unsigned long long)coordinator.native_steps[1]);CHECK(r==SEGACD_Z80_OK);}
-    if(!(cd.word[0]==0xA6 && source_reads==1 && z80.retired==1))fprintf(stderr,"word=%02X source=%u retired=%llu memory=%u d0=%u sub=%llu device=%llu result=%u bus=%u\n",cd.word[0],source_reads,(unsigned long long)z80.retired,cd.memory_mode,coordinator.cpu[1].state.regs.D[0],(unsigned long long)coordinator.native_steps[1],(unsigned long long)coordinator.device_time,(unsigned)z80.result,(unsigned)z80.bus_result);
+    {SegaCDZ80Result r=segacd_z80_step(&z80);if(r!=SEGACD_Z80_OK)fprintf(stderr,"LDI result=%u bus=%u pc=%04X time=%llu device=%llu word=%02X mode=%u substeps=%llu\n",(unsigned)r,(unsigned)z80.bus_result,z80.state.pc,(unsigned long long)z80.time,(unsigned long long)coordinator.device_time,cd.word[0],cd.memory_mode,(unsigned long long)sub_steps());CHECK(r==SEGACD_Z80_OK);}
+    if(!(cd.word[0]==0xA6 && source_reads==1 && z80.retired==1))fprintf(stderr,"word=%02X source=%u retired=%llu memory=%u d0=%u sub=%llu device=%llu result=%u bus=%u\n",cd.word[0],source_reads,(unsigned long long)z80.retired,cd.memory_mode,coordinator.cpu[1].state.regs.D[0],(unsigned long long)sub_steps(),(unsigned long long)coordinator.device_time,(unsigned)z80.result,(unsigned)z80.bus_result);
     CHECK(cd.word[0]==0xA6 && source_reads==1 && z80.retired==1);
-    CHECK(coordinator.native_steps[SEGACD_SUB]==17 && cd.memory_mode==1);
+    CHECK(sub_steps()==17 && cd.memory_mode==1);
     CHECK(z80.state.pc==2 && z80.state.cyc==56 && z80.state.h==0x01 && z80.state.l==1);
     CHECK(z80.state.d==0x80 && z80.state.e==1 && z80.state.b==0 && z80.state.c==0);
     if(!(z80.state.f==0xE1 && z80.wait_ticks>0))fprintf(stderr,"f=%02X wait=%llu time=%llu device=%llu\n",z80.state.f,(unsigned long long)z80.wait_ticks,(unsigned long long)z80.time,(unsigned long long)coordinator.device_time);
@@ -196,13 +203,10 @@ static void main_register_loop(M68kStepContext *ctx){++ctx->state.regs.D[0];ctx-
 static const M68kStepEntry main_loop_entries[]={{0x100,{0x4e71},1,4,main_register_loop}};
 static const M68kStepModule main_loop_module={"main-register-loop",0x100,2,0,main_loop_entries,1};
 static const M68kStepModule *const main_loop_modules[]={&main_loop_module};
-static const uint8_t main_loop_flags[]={1};
-static const M68kStepEffectModule main_loop_effects[]={{&main_loop_module,main_loop_flags}};
 static void prepare_main_loop(void)
 {
     cd.bios[0x100]=0x4e;cd.bios[0x101]=0x71;coordinator.cpu[0].state.stopped=0;
     CHECK(segacd_coordinator_modules(&coordinator,SEGACD_MAIN,main_loop_modules,1));
-    CHECK(segacd_coordinator_region_effects(&coordinator,SEGACD_MAIN,main_loop_effects,1));
 }
 static void test_interval_miss_publishes_completed_prefix(void)
 {
@@ -231,8 +235,6 @@ static void test_continuous_interval_matches_step(void)
         CHECK(segacd_z80_run_until(&z80,deadline,interval_continue,NULL)==SEGACD_Z80_OK);
         CHECK(!memcmp(&expected,&z80,sizeof z80));
         CHECK(!memcmp(&expected_cd,&cd,sizeof cd));
-        CHECK(!coordinator.region_event_valid&&!expected_coordinator.region_event_valid);
-        expected_coordinator.region_event_deadline=coordinator.region_event_deadline; /* derived, invalid cache */
         CHECK(!memcmp(&expected_coordinator,&coordinator,sizeof coordinator));
         CHECK(reads==local_reads);
     }

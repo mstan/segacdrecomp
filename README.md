@@ -10,12 +10,12 @@ submodule.
 
 [SonicCDRecomp](https://github.com/mstan/SonicCDRecomp) is the first consumer.
 Its [shared engine build guide](https://github.com/mstan/SonicCDRecomp/blob/main/docs/BUILDING.md)
-shows how to generate native catalogs from an owned BIOS and disc image and
-build the playable game. The game repository supplies the input checks, catalog
-recipe, title-specific rendering and loading hooks. The engines own the common
+shows how to build the playable game from an owned BIOS and disc image. The
+game repository supplies the input checks, native recipe and seed evidence,
+title-specific rendering and loading hooks. The engines own the common
 launcher, input preparation, build and packaging pipeline. A BIOS-only title
 uses the same app/provider with a BIOS file and no disc requirement.
-BIOS images, game media and generated catalogs stay in local build directories.
+BIOS images, game media and generated code stay in local build directories.
 
 ## Dependencies
 
@@ -23,11 +23,11 @@ BIOS images, game media and generated catalogs stay in local build directories.
   shared Genesis bus, VDP, audio and host code. Its submodule pins select the
   [68000 core](https://github.com/mstan/m68k-recomp-core) and
   [Z80 core](https://github.com/mstan/z80-recomp-core).
-- Sega CD machine and catalog code lives here. The Genesis dependency provides
+- Sega CD machine and native runtime code lives here. The Genesis dependency provides
   shared components; its former Sega CD machine copy is retired separately.
   Shared hashing, media, audio, input, persistence and diagnostics use the
   providers selected by the pinned dependencies.
-- The pinned dependencies require CMake 3.24+ and a C11 compiler. The host catalog tools
+- The pinned dependencies require CMake 3.24+ and a C11 compiler. The host generation tools
   and Python tests use Python 3.10+.
 - A native SDL runner also uses a C++17 compiler, [SDL2](https://github.com/libsdl-org/SDL)
   and a pinned [recomp-ui](https://github.com/mstan/recomp-ui) runtime. Sonic CD
@@ -50,9 +50,9 @@ Consumers can link `segacd::devices`, `segacd::disc_image` and `segacd::machine`
 through CMake. Titles call Genesis's `genesisrecomp_add_title` with the Sega CD
 machine provider in `cmake/SegaCDTitle.cmake`. `title.json` declares original
 inputs, recipe, artwork and hook bodies. `SEGACD_BUILD_TOOLS` makes the host generators and BIOS discovery
-probe available independently. The probe runs the original program for catalog
-discovery. The normal app tries guarded compiled catalogs first and runs a
-counted portable fallback for missing or changed instructions on all three CPUs.
+probe available independently. The probe runs the original program to capture
+RAM-loaded code. The app runs compiled functions where their bytes are proven
+and a counted portable fallback for everything else on all three CPUs.
 
 Windows builds use MinGW and Ninja. `GENESIS_BUILD_PROFILE=quick` is the
 default for local development and review; `release` selects optimized player
@@ -63,24 +63,34 @@ default; `lle` and `qa-stop` are explicit named build selections.
 The shared [license](LICENSE.md), [recompiler license](LICENSE-recompiler) and
 [ares notice](runner/cd/ARES-LICENSE.txt) accompany the extracted code.
 
-Catalog generation pins Z80 reachable instruction bytes in the title recipe.
-It walks reset, IM1, NMI and direct control flow with the pinned shared decoder;
-additional indirect targets are title data. Unobserved indirect sites are
-reported. Whole-RAM capture hashes record provenance and are not code pins.
-`--z80-decoder` can select the built `segacd_z80_code_map` tool; otherwise the
-generator builds that target beside its 68000 generator when necessary.
+### Native modules
 
-Generated 68000 descriptors contain zero expected words. Private build-tree
-instruction maps supply audit words; verified original-input images supply
-runtime guard words before catalog registration. `--resume` checks original
-inputs, procedure identity, artifact integrity and fixed code pins. Producer
-hashes identify the historical producer, without requiring it to be the newest
-tool. After reviewing an emitter change, `--refresh-generator` regenerates
-metadata incrementally and preserves unchanged operation files and objects.
-Runtime bindings are derived from the selected originals using qualified file
-extents and vectors. Diagnostic-only captured images are excluded from native
-registration; reached sites use the counted fallback. Runtime input buffers,
-captures and instruction maps are never release resources.
+`tools/segacd/native_modules.py` turns every program image the title recipe
+names (disc files, BIOS, derived vectors, diagnostic RAM captures) into at most
+one module per distinct CPU, load address and bytes; an identical window of a
+larger image folds into it. Genesis's `M68kModuleRecomp` (the m68k-recomp-core
+`genesis` profile in module mode) compiles each into resumable function bodies.
+A module directory is named by a content key (bytes, address, entries and
+generator), so an unchanged module is neither regenerated nor recompiled.
+
+Entries come from the image (vector tables, MMD headers), the recipe's observed
+entry lists and the title's seed evidence: module SHA-256 plus offset, no
+bytes. A development build lists where the counted fallback was entered with a
+fingerprint of the bytes there; `tools/segacd/fold_seeds.py` folds those lines
+into the seed file.
+
+At run time (`runner/cd/segacd_native.c`) a body runs only after its byte
+extent hashes to the generated value in the current code epoch. A store to
+proven code, a Word RAM remap, a mod write or a debug poke starts a new epoch.
+Native code can leave at any instruction boundary; interrupts and exceptions
+are taken there. Mods may write guest RAM and the loaded image; the guards only
+decide which code runs native.
+
+The Z80 sound program is generated by the pinned SmsRecomp flat-step frontend
+from qualified RAM captures, staged as the recipe orders. Its reachable
+instruction bytes are pinned in the recipe; whole-RAM capture hashes record
+provenance and are not code pins. Captures, images and instruction maps stay in
+the build tree and are never release resources.
 
 ## Release tools
 

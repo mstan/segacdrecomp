@@ -39,16 +39,25 @@ with (root / f"{prefix}_step.c").open("w", encoding="utf-8") as f:
     f.write('/* generated */\n#include "sonic_cd_z80_step.h"\n')
     f.write('const uint32_t sonic_cd_z80_code_crc32 = 0x12345678u;\n')
     f.write('const uint32_t sonic_cd_z80_code_size = 0x4000u;\n')
-    f.write('void sonic_cd_z80_step(void) { Z80State *s=&g_z80; switch (s->pc) {\n')
+    legacy = bool(os.environ.get("SEGACD_TEST_SWITCH_FORM"))
+    if legacy:
+        f.write('void sonic_cd_z80_step(void) { Z80State *s=&g_z80; switch (s->pc) {\n')
     for pc in range(0x4000):
-        f.write(f"case 0x{pc:04X}: {{\n")
+        f.write(f"case 0x{pc:04X}: {{\n" if legacy else f"static void sonic_cd_z80_at_{pc:04X}(Z80State *s)\n{{\n")
         if not os.environ.get("SEGACD_TEST_MISS_ONLY"):
             for image in images:
                 f.write(f"if (sms_read8(0x{pc:04X}) == 0x{image[pc]:02X}) {{ s->pc = 0x{(pc + 1) & 0x3FFF:04X}; return; }}\n")
         else:
             f.write(f"/* sms_read8(0x{pc:04X}) == 0x{base[pc]:02X} */\n")
         f.write(f"sms_dispatch_miss(0x{pc:04X}); return; }}\n")
-    f.write('} }\n')
+    if legacy:
+        f.write('} }\n')
+    else:
+        f.write("static void (*const sonic_cd_z80_pc_table[0x4000])(Z80State *) = {\n")
+        f.write("".join(f"    [0x{pc:04X}] = sonic_cd_z80_at_{pc:04X},\n" for pc in range(0x4000)))
+        f.write("};\nvoid sonic_cd_z80_step(void) { Z80State *s=&g_z80;\n"
+                "    void (*op)(Z80State *) = (unsigned)s->pc < 0x4000u ? sonic_cd_z80_pc_table[s->pc] : 0;\n"
+                "    if (op) { op(s); return; }\n    sms_dispatch_miss(s->pc);\n}\n")
 (root / f"{prefix}_step.h").write_text("void sonic_cd_z80_step(void);\n", encoding="utf-8")
 '''
 
@@ -128,12 +137,23 @@ class Z80NativeGenerateTests(unittest.TestCase):
         _, output, _ = self.run_generate("audit-mutations", self.rows[:1])
         c_path = output / "seed" / "generated" / "sonic_cd_z80_step.c"
         original = c_path.read_text(encoding="utf-8")
-        c_path.write_text(original.replace("case 0x3FFF:", "case 0xFFFF:", 1), encoding="utf-8")
+        c_path.write_text(original.replace("sonic_cd_z80_at_3FFF(Z80State", "sonic_cd_z80_at_FFFF(Z80State", 1),
+                          encoding="utf-8")
         with self.assertRaisesRegex(GenerationError, "exactly 0x4000 PCs"):
+            _audit_generated_c(c_path)
+        c_path.write_text(original.replace("[0x1234] = sonic_cd_z80_at_1234,", "[0x1234] = sonic_cd_z80_at_1235,", 1),
+                          encoding="utf-8")
+        with self.assertRaisesRegex(GenerationError, "PC table"):
             _audit_generated_c(c_path)
         c_path.write_text(original.replace("sms_dispatch_miss(0x1234);", "return;", 1), encoding="utf-8")
         with self.assertRaisesRegex(GenerationError, "strict miss for every PC"):
             _audit_generated_c(c_path)
+
+    def test_audit_accepts_retained_switch_output(self):
+        _, output, _ = self.run_generate("legacy-switch", self.rows[:1], {"SEGACD_TEST_SWITCH_FORM": "1"})
+        c_path = output / "seed" / "generated" / "sonic_cd_z80_step.c"
+        self.assertIn("switch (s->pc)", c_path.read_text(encoding="utf-8"))
+        self.assertEqual(_audit_generated_c(c_path)["pc_case_count"], 0x4000)
 
     def test_audit_rejects_interpreter_fallback_reference(self):
         _, output, _ = self.run_generate("fallback-audit", self.rows[:1])

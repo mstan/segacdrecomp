@@ -7,7 +7,6 @@
 
 namespace {
 using Bytes=std::vector<uint8_t>;
-std::vector<const M68kStepModule *> modules[2];
 SegaCDNativeProgram prepared{};
 struct Inputs {
     const uint8_t *bios;
@@ -66,32 +65,29 @@ int mod_image(void *source,uint8_t *out,size_t size)
 }
 }
 extern "C" int segacd_program_bind_original(const SegaCDOriginalBinding *bindings,size_t count,
-    const uint8_t *bios,size_t bios_size,SegaCDImage *image,void (*z80_step)(void))
+    const uint8_t *bios,size_t bios_size,SegaCDImage *image,const SegaCDNativeProgram *program)
 {
-    if(!bindings||!count||count>4096||!bios)return 0;
+    if(!bindings||!count||count>4096||!bios||!program)return 0;
     try{
         Inputs in{bios,bios_size,image};
         mod_inputs=in;
         std::vector<Bytes> bytes(count);size_t unavailable=0;
         /* Qualify the complete selected set before publishing any guards. */
         for(size_t n=0;n<count;++n){const auto& entry=bindings[n];
-            if(!entry.source||!entry.image||!entry.module||entry.cpu>1)return 0;
+            if(!entry.source||!entry.image||entry.cpu>1)return 0;
             if(entry.source->kind==SEGACD_SOURCE_UNAVAILABLE){++unavailable;continue;}
             if(!load(in,*entry.source,bytes[n])||bytes[n].size()!=entry.image->size||
                !segacd_program_image_matches(bytes[n].data(),bytes[n].size(),entry.image->sha256)){
                 std::fprintf(stderr,"Original-input binding failed: %s\n",entry.image->name);return 0;
             }
         }
-        modules[0].clear();modules[1].clear();
         for(size_t n=0;n<count;++n){const auto& entry=bindings[n];
             if(bytes[n].empty())continue;
-            if(!entry.image->bind_image(bytes[n].data(),bytes[n].size()))return 0;
             if(entry.source->kind!=SEGACD_SOURCE_BIOS)
-                segacd_mod_program(entry.image->name,entry.cpu,entry.module->image_base,
+                segacd_mod_program(entry.image->name,entry.cpu,entry.base,
                     entry.image->size,mod_image,(void *)&entry);
-            modules[entry.cpu].push_back(entry.module);
         }
-        prepared={modules[0].data(),modules[1].data(),modules[0].size(),modules[1].size(),z80_step};
+        prepared=*program;
         std::fprintf(stdout,"Original-input bindings=%zu diagnostic-only images=%zu (counted fallback)\n",
             count-unavailable,unavailable);
         return 1;

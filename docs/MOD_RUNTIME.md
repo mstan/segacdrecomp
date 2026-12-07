@@ -1,6 +1,6 @@
 # Sega CD mod binding
 
-The application initializes the existing Genesis preloaded catalog and binds
+The application initializes the existing Genesis preloaded mod catalog and binds
 the existing recomp-mod-core transaction runtime. It does not introduce a new
 package format or transaction implementation. Choices remain staged for the
 next start; no additional mod package is bundled by this integration.
@@ -12,9 +12,9 @@ applications use 32 zero disc bytes. Disk inputs are never destinations.
 Trusted engine hooks submit resolved batches, including later runtime batches, through
 `segacd_mod_apply`, using the existing `rmod_patch` and `rmod_hook` structures.
 Spaces are `main-ram` (`ram` is its canonicalized compatibility alias),
-`prg-ram`, `word-ram`, `z80-ram`, `bios`, and `program.<catalog-image-name>`.
-RAM uses physical backing-storage offsets. BIOS writes invalidate the
-machine's immutable-BIOS qualification. The common runtime checks expected
+`prg-ram`, `word-ram`, `z80-ram`, `bios`, and `program.<recipe-image-name>`.
+RAM uses physical backing-storage offsets. Every write starts a new native
+code epoch, so compiled code over changed bytes is re-proven before it runs. The common runtime checks expected
 bytes and conflicting claims, returns the plan fingerprint, and restores bytes
 on transaction failure. Trusted hook callbacks retain the core's non-throwing
 and private-state rollback contract. Each batch checks the current expected
