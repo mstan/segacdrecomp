@@ -82,7 +82,15 @@ typedef struct {
     uint8_t paused;
     uint8_t next_output_valid;
     SegaCDAudioMixResult last_result;
+    /* Peak |sample| and nonzero output frames per source since the last
+     * segacd_audio_mix_take_levels. Maintained only in development builds
+     * (SEGACD_DEVICE_EVENTS_ENABLED); always zero in player builds. */
+    uint32_t level_peak[SEGACD_AUDIO_SOURCE_COUNT];
+    uint32_t level_frames[SEGACD_AUDIO_SOURCE_COUNT];
 } SegaCDAudioMix;
+/* Read and clear the per-source output levels (development builds only). */
+void segacd_audio_mix_take_levels(SegaCDAudioMix *mix,uint32_t peak[SEGACD_AUDIO_SOURCE_COUNT],
+                                  uint32_t frames[SEGACD_AUDIO_SOURCE_COUNT]);
 
 typedef struct {
     uint32_t faults;

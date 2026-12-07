@@ -15,6 +15,7 @@
  * Two 75-Hz motor/TOC steps are a functional profile, not physical spin-up
  * or lead-in scan timing qualification. See docs/SEGA_CD_REUSE.md. */
 #include "cdd.h"
+#include "device_events.h"
 #include <stdlib.h>
 #include <string.h>
 enum { CLOCK=12500000,HOCK=4,DTS=1 };
@@ -237,6 +238,19 @@ static void execute(SegaCDDrive*d)
     default:d->unsupported_command=(uint8_t)command;reply(d,ERROR);return;
     }
 }
+int segacd_cdd_audio_engaged(const SegaCDDrive*d)
+{
+    if(!d->toc.count || d->tray_open)return 0;
+    int32_t at;
+    switch(d->status) {
+    case PLAY:case PAUSE:case SCAN:at=d->lba;break;
+    case SEEK:at=d->seek_target;break;
+    case TRACKING:at=d->track_skip_target_lba;break;
+    default:return 0;
+    }
+    unsigned n=0;while(n+1<d->toc.count && at>=d->toc.track[n+1].index00)++n;
+    return !d->toc.track[n].data;
+}
 uint8_t segacd_cdd_read(const SegaCDDrive*d,unsigned r)
 {
     if(r==0x34)return (uint8_t)(d->fader_deadline?128:0);
@@ -280,6 +294,14 @@ uint64_t segacd_cdd_next_event(const SegaCDDrive*d)
     if(d->fader_deadline && d->fader_deadline<next)next=d->fader_deadline;
     return next;
 }
+#if SEGACD_DEVICE_EVENTS_ENABLED
+static void record_command(const SegaCDDrive*d)
+{
+    uint32_t nibbles=0;
+    for(unsigned n=1;n<9;++n)nibbles=(nibbles<<4)|(d->pending[n]&15u);
+    SEGACD_DEVICE_EVENT(SEGACD_EV_CDD_COMMAND,d->pending[0],nibbles,(uint32_t)d->lba,d->cycles);
+}
+#endif
 unsigned segacd_cdd_advance(SegaCDDrive*d,uint32_t clocks,SegaCDSectorSink sink,void*user)
 {
     uint64_t until=d->cycles+clocks;unsigned irq=0;
@@ -287,7 +309,16 @@ unsigned segacd_cdd_advance(SegaCDDrive*d,uint32_t clocks,SegaCDSectorSink sink,
         uint64_t next=segacd_cdd_next_event(d);
         if(next>until)break;
         d->cycles=next;
-        if(d->command_deadline==next){d->command_pending=0;d->command_deadline=0;d->control&=(uint8_t)~DTS;execute(d);}
+#if SEGACD_DEVICE_EVENTS_ENABLED
+        uint8_t status_before=d->status;
+        unsigned track_before=d->toc.count?track_at(d):0u;
+#endif
+        if(d->command_deadline==next){
+            d->command_pending=0;d->command_deadline=0;d->control&=(uint8_t)~DTS;execute(d);
+#if SEGACD_DEVICE_EVENTS_ENABLED
+            record_command(d);
+#endif
+        }
         if(d->seek_deadline==next){d->seek_deadline=0;d->lba=d->seek_target;d->status=d->after_seek;}
         if(d->track_skip_active && d->track_skip_deadline==next)track_skip_step(d);
         if(d->fader_deadline==next)d->fader_deadline=0;
@@ -311,6 +342,12 @@ unsigned segacd_cdd_advance(SegaCDDrive*d,uint32_t clocks,SegaCDSectorSink sink,
              * independently of mechanical state changes in clock(). */
             irq=1;
         }
+#if SEGACD_DEVICE_EVENTS_ENABLED
+        if(d->status!=status_before)
+            SEGACD_DEVICE_EVENT(SEGACD_EV_CDD_STATUS,d->status,status_before,(uint32_t)d->lba,d->cycles);
+        if(d->toc.count && d->status==PLAY && track_at(d)!=track_before)
+            SEGACD_DEVICE_EVENT(SEGACD_EV_CDD_TRACK,track_at(d),track_before,(uint32_t)d->lba,d->cycles);
+#endif
     }
     d->cycles=until;return irq;
 }

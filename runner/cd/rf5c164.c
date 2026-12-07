@@ -1,4 +1,5 @@
 #include "rf5c164.h"
+#include "device_events.h"
 #include <string.h>
 
 /* Sample kernel extracted from the independently qualified campaign chip,
@@ -25,6 +26,7 @@ void rf5c164_write(Rf5c164 *p,unsigned a,uint8_t v)
     a&=0x1FFFu;
     if(a>=0x1000u){p->wave[((unsigned)p->bank<<12)|(a&0xFFFu)]=v;return;}
     Rf5c164Channel*c=&p->channel[p->selected];
+    if(a==7 || a==8)SEGACD_DEVICE_EVENT(SEGACD_EV_PCM_WRITE,a,v,p->selected,0);
     switch(a) {
     case 0:c->env=v;break;
     case 1:c->pan=v;break;

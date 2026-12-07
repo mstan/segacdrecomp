@@ -91,6 +91,9 @@ static void compare_mix(const SegaCDAudioMix *old,const SegaCDAudioMix *candidat
         x.source[source].run_first=x.source[source].run_count=0;
         y.source[source].run_first=y.source[source].run_count=0;
     }
+    /* Development output-level diagnostics are not mixer state. */
+    memset(x.level_peak,0,sizeof x.level_peak);memset(y.level_peak,0,sizeof y.level_peak);
+    memset(x.level_frames,0,sizeof x.level_frames);memset(y.level_frames,0,sizeof y.level_frames);
     CHECK(!memcmp(&x,&y,sizeof x));
 }
 static void compare(void)

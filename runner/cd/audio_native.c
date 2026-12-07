@@ -1,4 +1,5 @@
 #include "audio_native.h"
+#include "device_events.h"
 
 #include "audio_mix.h"
 #include "audio.h"
@@ -361,6 +362,14 @@ SegaCDNativeAudioResult segacd_native_audio_finish_frame(SegaCDNativeAudio *audi
         result=flush_pending(audio,audio->pending_realtime);
         if(result!=SEGACD_NATIVE_AUDIO_OK)return result;
     }
+#if SEGACD_DEVICE_EVENTS_ENABLED
+    {
+        uint32_t peak[SEGACD_AUDIO_SOURCE_COUNT],frames[SEGACD_AUDIO_SOURCE_COUNT];
+        segacd_audio_mix_take_levels(&audio->mix,peak,frames);
+        for(unsigned source=0;source<SEGACD_AUDIO_SOURCE_COUNT;++source)
+            SEGACD_DEVICE_EVENT(SEGACD_EV_LEVEL,source,peak[source],frames[source],end_master_clock);
+    }
+#endif
     /* The old pending frame is no longer borrowed after a successful flush.
      * Exchange its storage with the newly rendered frame, retaining the same
      * render-before-flush ordering and one-frame CD source lookahead. Failure

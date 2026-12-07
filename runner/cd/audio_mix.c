@@ -1,4 +1,5 @@
 #include "audio_mix.h"
+#include "device_events.h"
 
 #include <limits.h>
 #include <string.h>
@@ -328,6 +329,24 @@ SegaCDAudioMixResult segacd_audio_mix_check_window(const SegaCDAudioMix *mix,
     return SEGACD_AUDIO_MIX_OK;
 }
 
+#if SEGACD_DEVICE_EVENTS_ENABLED
+static void note_level(SegaCDAudioMix *mix,unsigned source,int16_t left,int16_t right,size_t frames)
+{
+    if(!left && !right)return;
+    uint32_t l=(uint32_t)(left<0?-(int32_t)left:left),r=(uint32_t)(right<0?-(int32_t)right:right);
+    uint32_t peak=l>r?l:r;
+    if(peak>mix->level_peak[source])mix->level_peak[source]=peak;
+    mix->level_frames[source]+=(uint32_t)frames;
+}
+void segacd_audio_mix_take_levels(SegaCDAudioMix *mix,uint32_t peak[SEGACD_AUDIO_SOURCE_COUNT],
+                                  uint32_t frames[SEGACD_AUDIO_SOURCE_COUNT])
+{
+    for(unsigned source=0;source<SEGACD_AUDIO_SOURCE_COUNT;++source) {
+        peak[source]=mix->level_peak[source];frames[source]=mix->level_frames[source];
+        mix->level_peak[source]=mix->level_frames[source]=0;
+    }
+}
+#endif
 static int16_t saturate_s16(int32_t value)
 {
     if(value>INT16_MAX)return INT16_MAX;
@@ -413,6 +432,10 @@ SegaCDAudioMixResult segacd_audio_mix_render_window(SegaCDAudioMix *mix,
         constant[source]=source_constant_window(&mix->source[source],window,
             &constant_left[source],&constant_right[source]);
     int both_constant=constant[0]&&constant[1];
+#if SEGACD_DEVICE_EVENTS_ENABLED
+    for(unsigned source=0;source<SEGACD_AUDIO_SOURCE_COUNT;++source)
+        if(constant[source])note_level(mix,source,constant_left[source],constant_right[source],frames);
+#endif
     if(both_constant) {
         int32_t l=(int32_t)constant_left[0]+constant_left[1];
         int32_t r=(int32_t)constant_right[0]+constant_right[1];
@@ -440,6 +463,10 @@ SegaCDAudioMixResult segacd_audio_mix_render_window(SegaCDAudioMix *mix,
                 return mix->last_result;
             }
         }
+#if SEGACD_DEVICE_EVENTS_ENABLED
+        for(unsigned source=0;source<SEGACD_AUDIO_SOURCE_COUNT;++source)
+            if(!constant[source])note_level(mix,source,left[source],right[source],1);
+#endif
         int32_t l=(int32_t)stereo[i*2u]+left[SEGACD_AUDIO_SOURCE_PCM]+left[SEGACD_AUDIO_SOURCE_CDDA];
         int32_t r=(int32_t)stereo[i*2u+1u]+right[SEGACD_AUDIO_SOURCE_PCM]+right[SEGACD_AUDIO_SOURCE_CDDA];
         stereo[i*2u]=saturate_s16(l);
