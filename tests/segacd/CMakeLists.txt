@@ -808,7 +808,11 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
         list(FILTER native_catalog_sources EXCLUDE REGEX "(bios_dual_probe|bios_services|bios_tables|program_inputs|segacd_coordinator|genesis_bus|genesis_vdp|z80_native|m68k_step)\\.c$")
         get_target_property(native_includes segacd_bios_dual_probe INCLUDE_DIRECTORIES)
         get_target_property(native_definitions segacd_bios_dual_probe COMPILE_DEFINITIONS)
-        add_library(segacd_owned_native_program STATIC ${native_catalog_sources})
+        # Keep large catalogs out of archive-member offset handling. Compile
+        # each generated unit at the Release optimization level; whole-program
+        # IPO combines all these catalogs in one large in-memory analysis.
+        add_library(segacd_owned_native_program OBJECT ${native_catalog_sources})
+        set_property(TARGET segacd_owned_native_program PROPERTY GENESIS_NATIVE_IPO_DISABLED TRUE)
         target_include_directories(segacd_owned_native_program PRIVATE ${native_includes})
         target_compile_features(segacd_owned_native_program PRIVATE c_std_11)
         if(SEGACD_BUILD_NATIVE_PROGRAM AND NOT SEGACD_BUILD_NATIVE_RUNNER)

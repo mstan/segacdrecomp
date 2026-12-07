@@ -32,19 +32,7 @@ std::wstring quoted(const std::wstring& value)
 }
 int run_helper(const std::filesystem::path& supplied,const std::vector<std::string>& args,const std::filesystem::path& log)
 {
-    const char *environment=SDL_getenv("PATH");std::string paths=environment?environment:"";
     std::filesystem::path executable=supplied;
-    for(size_t start=0;start<=paths.size()&&executable.empty();){
-        size_t end=paths.find(';',start);if(end==std::string::npos)end=paths.size();
-        std::string directory=paths.substr(start,end-start),lower=directory;
-        for(char& c:lower)if(c>='A'&&c<='Z')c+=32;
-        if(!directory.empty()&&lower.find("windowsapps")==std::string::npos)
-            for(const char *name:{"python.exe","python3.exe"}){
-                auto path=std::filesystem::u8path(directory)/name;
-                if(std::filesystem::is_regular_file(path)){executable=path;break;}
-            }
-        if(end==paths.size())break;start=end+1;
-    }
     if(executable.empty())return -2;
     std::wstring command=quoted(executable.wstring());
     for(const auto& arg:args){command+=L' ';command+=quoted(std::filesystem::u8path(arg).wstring());}
@@ -65,7 +53,8 @@ int run_helper(const std::filesystem::path& supplied,const std::vector<std::stri
 #else
 int run_helper(const std::filesystem::path& supplied,const std::vector<std::string>& args,const std::filesystem::path& log)
 {
-    std::string executable=supplied.empty()?"python3":text(supplied);
+    if(supplied.empty())return -2;
+    std::string executable=text(supplied);
     std::vector<char*> argv{executable.data()};
     for(const auto& arg:args)argv.push_back(const_cast<char*>(arg.c_str()));argv.push_back(nullptr);
     posix_spawn_file_actions_t files;posix_spawn_file_actions_init(&files);
@@ -91,7 +80,6 @@ extern "C" int segacd_app_import_disc(const char *source,char *out,size_t capaci
             std::filesystem::create_directories(cache);
             char *base=SDL_GetBasePath();if(!base)throw std::runtime_error("Cannot find the disc converter.");
             auto root=std::filesystem::u8path(base);SDL_free(base);
-            auto converter=root/"tools/segacd/disc_image.py";
 #ifdef _WIN32
             auto frozen=root/"DiscImageConverter.exe";
 #else
@@ -100,11 +88,10 @@ extern "C" int segacd_app_import_disc(const char *source,char *out,size_t capaci
             auto result=cache/("import-"+std::to_string(SDL_GetPerformanceCounter())+".cfg");
             if(progress)progress(context,-1,"Preparing your disc image...");
             std::vector<std::string> args={"prepare",text(image),text(cache),text(result)};
-            if(!std::filesystem::is_regular_file(frozen)){
-                frozen.clear();args.insert(args.begin(),text(converter));args.insert(args.begin(),"-B");
-            }
+            if(!std::filesystem::is_regular_file(frozen))
+                throw std::runtime_error("The disc converter is missing. Re-extract the complete game package.");
             int status=run_helper(frozen,args,cache/"import.log");
-            if(status==-2)throw std::runtime_error("CUE conversion needs Python 3. Install Python 3 or choose an SGCD image.");
+            if(status==-2)throw std::runtime_error("The disc converter is missing. Re-extract the complete game package.");
             if(status)throw std::runtime_error("Disc conversion failed. See the disc library import.log.");
             std::ifstream file(result);std::string path;std::getline(file,path);file.close();
             std::filesystem::remove(result);if(path.empty())throw std::runtime_error("The disc converter returned no image.");
