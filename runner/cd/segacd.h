@@ -112,6 +112,9 @@ const uint8_t *segacd_code_span(const SegaCD *,SegaCDCpu,uint32_t,size_t);
 /* Every store into program/Word RAM, and every remap (NULL, 0), is reported
  * here when set (native code identity; one active machine per process). */
 extern void (*segacd_store_observer)(const uint8_t *, size_t);
+/* Report a host-side store into program/Word RAM (HLE services that write
+ * guest memory directly), exactly like a CPU store. */
+void segacd_stored(const uint8_t *, size_t);
 SegaCDResult segacd_write8(SegaCD *cd, SegaCDCpu cpu, uint32_t addr, uint8_t value);
 SegaCDResult segacd_write16(SegaCD *cd, SegaCDCpu cpu, uint32_t addr, uint16_t value);
 

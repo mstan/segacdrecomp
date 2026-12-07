@@ -94,6 +94,9 @@ int segacd_bios_protection_service(SegaCD *cd, M68kStepContext *cpu)
      * D1's untouched upper half and all other registers remain unchanged. */
     put32(cd->prg+sp-8u,cpu->state.regs.D[6]);
     put32(cd->prg+sp-4u,cpu->state.regs.D[7]);
+    /* These are guest stores: native code over them must prove again. */
+    for(unsigned i=0;i<3;++i)segacd_stored(buffers[i],count);
+    segacd_stored(cd->prg+sp-8u,8);
     cpu->state.regs.D[0]=final_d0;
     cpu->state.regs.D[1]=(cpu->state.regs.D[1]&0xffff0000u)|(count-1u);
     cpu->state.regs.SR=(uint16_t)((cpu->state.regs.SR&0xffe0u)|4u);

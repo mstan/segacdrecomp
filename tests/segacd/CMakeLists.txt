@@ -417,6 +417,20 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS))
     target_link_libraries(segacd_native_module_test PRIVATE segacd_generated_fixture_modules segacd_execution_floor)
     target_compile_features(segacd_native_module_test PRIVATE c_std_11)
     add_test(NAME segacd_native_module COMMAND segacd_native_module_test "${module_dir}/a.bin" "${module_dir}/b.bin")
+    # Every way a callee can leave other than RTS to its call site.
+    add_executable(segacd_return_fixture return_fixture.c)
+    set(return_sources "${module_dir}/returns_dispatch.c" "${module_dir}/returns_part00.c")
+    add_custom_command(OUTPUT ${return_sources}
+      COMMAND segacd_return_fixture "${module_dir}/returns.bin" "${module_dir}/returns.entries"
+      COMMAND segacd_native_recompiler "${module_dir}/returns.bin" 0x1000 "${module_dir}/returns.entries" "${module_dir}" returns returns_ 1
+      DEPENDS segacd_return_fixture segacd_native_recompiler VERBATIM)
+    add_executable(segacd_native_return_test native_return_test.c ${return_sources}
+      "${cd_runner}/segacd_native.c" ${step_runtime_sources})
+    target_include_directories(segacd_native_return_test PRIVATE ${step_runtime_includes}
+      "${cd_runner}" "${genesis_root}/runner/include")
+    target_link_libraries(segacd_native_return_test PRIVATE segacd_execution_floor)
+    target_compile_features(segacd_native_return_test PRIVATE c_std_11)
+    add_test(NAME segacd_native_return COMMAND segacd_native_return_test "${module_dir}/returns.bin")
     if(Python3_Interpreter_FOUND)
       add_test(NAME segacd_native_modules_tool COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/native_modules_test.py" "$<TARGET_FILE:segacd_native_recompiler>")
