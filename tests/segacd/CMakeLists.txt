@@ -357,6 +357,20 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
       target_compile_options(segacd_catalog_index_test PRIVATE -Wall -Wextra -Werror)
     endif()
     add_test(NAME segacd_catalog_index COMMAND segacd_catalog_index_test)
+    # The development hit map as a development build compiles it.
+    add_executable(segacd_catalog_hits_test catalog_hits_test.c ${step_runtime_sources}
+      "${cd_runner}/segacd_coordinator.c")
+    target_include_directories(segacd_catalog_hits_test PRIVATE ${step_runtime_includes} "${cd_runner}")
+    target_link_libraries(segacd_catalog_hits_test PRIVATE segacd_devices)
+    target_compile_definitions(segacd_catalog_hits_test PRIVATE GEN_ENABLE_TRACE=1)
+    target_compile_features(segacd_catalog_hits_test PRIVATE c_std_11)
+    if(MSVC)
+      target_compile_options(segacd_catalog_hits_test PRIVATE /W4 /WX)
+    else()
+      target_compile_options(segacd_catalog_hits_test PRIVATE -Wall -Wextra -Werror)
+    endif()
+    add_test(NAME segacd_catalog_hits COMMAND segacd_catalog_hits_test
+      "${CMAKE_CURRENT_BINARY_DIR}/catalog-hits-test.txt")
     add_executable(segacd_native_region_test native_region_test.c ${step_runtime_sources}
       "${cd_runner}/segacd_coordinator.c")
     target_include_directories(segacd_native_region_test PRIVATE ${step_runtime_includes} "${cd_runner}")
