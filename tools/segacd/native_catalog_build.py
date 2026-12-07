@@ -18,6 +18,11 @@ import subprocess
 import sys
 import zlib
 
+try:
+    from . import catalog_shards
+except ImportError:
+    import catalog_shards
+
 BIOS_BYTES = 128 * 1024
 BIOS_SHA256 = "807384678ef259494d943eddb6954dfc7069693d0dde0c424e2028488d88e81a"
 BIOS_CRC32 = 0xC6D10268
@@ -43,6 +48,37 @@ def sha256_file(path: Path) -> str:
                 break
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def sha256_file_cached(path: Path, cache: dict | None) -> str:
+    """SHA-256 of a file, reusing a digest recorded for the same size and
+    modification time (the same rule Git and Ninja use for unchanged files)."""
+    if cache is None:
+        return sha256_file(path)
+    stat = path.stat()
+    key = _path_key(path)
+    record = cache.get(key)
+    if record and record[0] == stat.st_size and record[1] == stat.st_mtime_ns:
+        return record[2]
+    digest = sha256_file(path)
+    cache[key] = [stat.st_size, stat.st_mtime_ns, digest]
+    return digest
+
+
+def load_hash_cache(path: Path | None) -> dict | None:
+    if path is None:
+        return None
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def save_hash_cache(path: Path | None, cache: dict | None) -> None:
+    if path is not None and cache is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(cache, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def load_json(path: Path) -> dict:
@@ -108,7 +144,8 @@ def _expected_catalog_files(role: str, directory: Path, prefix: str) -> set[Path
     }
 
 
-def validate_catalog_bundle(manifest_path: Path, base_list: Path, overlay_list: Path) -> dict:
+def validate_catalog_bundle(manifest_path: Path, base_list: Path, overlay_list: Path,
+                            hash_cache: dict | None = None) -> dict:
     manifest_path = manifest_path.resolve(strict=True)
     manifest = load_json(manifest_path)
     file_hashes = _manifest_files(manifest)
@@ -119,6 +156,7 @@ def validate_catalog_bundle(manifest_path: Path, base_list: Path, overlay_list: 
     seen_role_prefix: dict[tuple[str, str], Path] = {}
     seen_prefix_path: dict[str, Path] = {}
     declared_files: set[Path] = set()
+    digests: dict[str, str] = {}
     for role, directory, prefix in base_catalogs + overlay_catalogs:
         expected_manifest_role = "base-catalog" if (role, directory, prefix) in base_catalogs else "overlay-catalog"
         identity = (role, prefix if role != "Z80" else "sonic_cd_z80_step")
@@ -145,8 +183,9 @@ def validate_catalog_bundle(manifest_path: Path, base_list: Path, overlay_list: 
             digest, manifest_role = record
             if manifest_role != expected_manifest_role:
                 raise BuildInputError(f"manifest role mismatch for {resolved}: expected {expected_manifest_role}")
-            if sha256_file(resolved) != digest:
+            if sha256_file_cached(resolved, hash_cache) != digest:
                 raise BuildInputError(f"catalog source hash mismatch: {resolved}")
+            digests[str(file_path)] = digest
 
     # Every manifest-listed source file must belong to exactly one configured
     # catalog; this prevents unreferenced or silently omitted generated sources.
@@ -165,7 +204,7 @@ def validate_catalog_bundle(manifest_path: Path, base_list: Path, overlay_list: 
         missing = sorted(prefix for _, prefix in required_base - actual_base)
         raise BuildInputError(f"required base catalogs missing: {', '.join(missing)}")
 
-    return {"manifest": manifest, "manifest_path": manifest_path, "catalogs": catalogs,
+    return {"manifest": manifest, "manifest_path": manifest_path, "catalogs": catalogs, "digests": digests,
             "manifest_sha256": sha256_file(manifest_path),
             "base_list_sha256": sha256_file(base_list), "overlay_list_sha256": sha256_file(overlay_list)}
 
@@ -209,7 +248,8 @@ def _cmake_quote(value: str) -> str:
 
 
 def write_initial_cache(cache_path: Path, catalogs: list[tuple[str, Path, str]], sdl2_dir: Path,
-                        compact_dir: Path | None = None, profile: str = "quick") -> None:
+                        compact_dir: Path | None = None, profile: str = "quick",
+                        shard_dir: Path | None = None) -> None:
     by_prefix = {prefix: directory for _, directory, prefix in catalogs}
     values = {
         "GENESIS_BUILD_PROFILE": ("STRING", profile),
@@ -223,6 +263,7 @@ def write_initial_cache(cache_path: Path, catalogs: list[tuple[str, Path, str]],
         "SEGACD_BIOS_PROBE_Z80_MODULE_DIR": ("PATH", str(by_prefix["sonic_cd_z80_step"])),
         "SDL2_DIR": ("PATH", str(sdl2_dir)),
         "SEGACD_COMPACT_CATALOG_DIR": ("PATH", str(compact_dir) if compact_dir else ""),
+        "SEGACD_NATIVE_SHARD_DIR": ("PATH", str(shard_dir) if shard_dir else ""),
     }
     for role in ("MAIN", "SUB"):
         pairs = [f"{directory}|{prefix}" for entry_role, directory, prefix in catalogs
@@ -259,9 +300,13 @@ def run(args: argparse.Namespace) -> dict:
         raise BuildInputError("configure/build requires --consumer-root")
     if consumer_root is not None:
         consumer_root = consumer_root.resolve(strict=True)
-    bundle = validate_catalog_bundle(Path(args.catalog_manifest), Path(args.base_catalogs), Path(args.append_overlays))
-    inputs = validate_owned_inputs(Path(args.bios), Path(args.disc))
     build_dir = Path(args.build_dir).resolve(strict=False)
+    hash_cache_path = build_dir / "catalog-hash-cache.json"
+    hash_cache = load_hash_cache(hash_cache_path)
+    bundle = validate_catalog_bundle(Path(args.catalog_manifest), Path(args.base_catalogs), Path(args.append_overlays),
+                                     hash_cache)
+    save_hash_cache(hash_cache_path, hash_cache)
+    inputs = validate_owned_inputs(Path(args.bios), Path(args.disc))
     sdl2_dir = Path(args.sdl2_dir).resolve(strict=True)
     if not sdl2_dir.is_dir():
         raise BuildInputError("SDL2_DIR is not a directory")
@@ -309,7 +354,17 @@ def run(args: argparse.Namespace) -> dict:
             compact_warning = f"Catalog compaction exited {error.returncode}; retaining original registry"
             print(compact_warning, file=sys.stderr)
             compact_dir = None
-    write_initial_cache(cache_path, bundle["catalogs"], sdl2_dir, compact_dir,getattr(args,"profile","quick"))
+    # Shared-operation units cut by size replace each catalog's 32 parts. The
+    # step is keyed by the validated source digests and skipped when unchanged.
+    shard_dir = build_dir / "native-shards"
+    shards = catalog_shards.shard([(role, directory, prefix) for role, directory, prefix in bundle["catalogs"]
+                                   if role != "Z80"], shard_dir, target=getattr(args, "shard_bytes", None) or
+                                  catalog_shards.DEFAULT_TARGET, digests=bundle["digests"])
+    print(f"Native catalog shards: {shards['operation_units']} operation units, {shards['table_units']} table units, "
+          f"{shards['shared_operations']} shared operations for {shards['generated_functions']} generated "
+          f"({'reused' if shards['reused'] else 'written ' + str(shards['units_rewritten'])})", flush=True)
+    write_initial_cache(cache_path, bundle["catalogs"], sdl2_dir, compact_dir,getattr(args,"profile","quick"),
+                        shard_dir)
     source_git = git_identity(source_root)
     core_git = {}
     for core in ("m68k-recomp-core", "z80-recomp-core"):
@@ -333,6 +388,7 @@ def run(args: argparse.Namespace) -> dict:
         "compact_catalog_manifest": str(compact_dir / "native_catalog_manifest.json") if compact_dir else None,
         "compact_catalog_manifest_sha256": sha256_file(compact_dir / "native_catalog_manifest.json") if compact_dir else None,
         "compact_catalog_warning": compact_warning,
+        "native_shards": {key: value for key, value in shards.items() if key != "outputs"},
         "limitation": "Consumes an existing generated catalog bundle; BIOS/disc-driven catalog discovery and generation are separate.",
     }
     provenance_path = build_dir / "source-build-provenance.json"
@@ -368,7 +424,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--configure", action="store_true", help="configure after validating and writing cache")
     parser.add_argument("--build", action="store_true", help="configure and build the title from source")
     parser.add_argument("--target", help="Manifest program target (default: its first program)")
-    parser.add_argument("--profile",choices=("quick","release"),default="quick")
+    parser.add_argument("--profile",choices=("quick","review","release"),default="quick")
+    parser.add_argument("--shard-bytes", type=int, help="native catalog unit size target (default 4 MiB)")
     parser.add_argument("--configuration", default="Release")
     parser.add_argument("--parallel", type=int, default=4)
     parser.add_argument("--canonicalize-catalogs", action=argparse.BooleanOptionalAction, default=False,
@@ -380,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
         args.configure = True
     try:
         result = run(args)
-    except (BuildInputError, OSError, subprocess.CalledProcessError) as error:
+    except (BuildInputError, catalog_shards.ShardError, OSError, subprocess.CalledProcessError) as error:
         print(f"native catalog build: {error}", file=sys.stderr)
         return 1
     print(f"Validated {result['catalog_count']} catalogs ({result['source_file_count']} source files).")

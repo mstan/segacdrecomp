@@ -11,6 +11,7 @@ from unittest import mock
 import argparse
 
 import native_catalog_build as driver
+from test_catalog_shards import write_catalog
 
 
 class NativeCatalogBuildTests(unittest.TestCase):
@@ -31,6 +32,9 @@ class NativeCatalogBuildTests(unittest.TestCase):
         cache = result["cache"].read_text(encoding="utf-8")
         self.assertIn('set(SEGACD_COMPACT_CATALOG_DIR ""', cache)
         self.assertIn("extra_fixture", cache)
+        self.assertIn("SEGACD_NATIVE_SHARD_DIR", cache)
+        self.assertEqual(provenance["native_shards"]["generated_functions"], 14)
+        self.assertEqual(provenance["native_shards"]["shared_operations"], 6)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="segacd-native-build-")
@@ -44,16 +48,15 @@ class NativeCatalogBuildTests(unittest.TestCase):
                        ("SUB", "segacd_boot_sub", "base"), ("SUB", "segacd_sub_patch", "base"),
                        ("Z80", "sonic_cd_z80_step", "base"), ("MAIN", "extra_fixture", "overlay")]
         for role, prefix, listed in definitions:
-            directory = self.root / prefix
-            directory.mkdir()
             if role == "Z80":
+                directory = self.root / prefix
+                directory.mkdir()
                 (directory / "sonic_cd_z80_step.c").write_text("int z80_step;\n")
                 (directory / "sonic_cd_z80_step.h").write_text("extern int z80_step;\n")
             else:
-                (directory / f"{prefix}_module.c").write_text(f"int {prefix}_module;\n")
-                (directory / f"{prefix}.h").write_text(f"extern int {prefix}_module;\n")
-                for part in range(32):
-                    (directory / f"{prefix}_part{part:02d}.c").write_text(f"/* {part} */\n")
+                # The generator's own format; the first body repeats in every catalog.
+                directory = write_catalog(self.root, prefix, {0x100: "  g_cpu.D[0] = 1u;\n",
+                                                              0x102: f"  g_cpu.D[1] = {len(prefix)}u;\n"})
             self.catalogs.append((role, directory, prefix, listed))
         for selected, file in (("base", self.base), ("overlay", self.overlays)):
             file.write_text("\n".join(f"{role}|{directory}|{prefix}" for role, directory, prefix, listed

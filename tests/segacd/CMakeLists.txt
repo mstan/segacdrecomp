@@ -331,6 +331,10 @@ if(BUILD_TESTING)
       "${genesis_root}/tools/segacd/test_owned_media.py")
     add_test(NAME segacd_z80_native_generation COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/z80_native_generate_test.py")
+    add_test(NAME segacd_native_catalog_shards COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/segacd/test_catalog_shards.py")
+    add_test(NAME segacd_native_catalog_build COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/segacd/test_native_catalog_build.py")
   endif()
   add_library(segacd_pcm_reference_adapter SHARED pcm_reference_adapter.c)
   target_link_libraries(segacd_pcm_reference_adapter PRIVATE segacd_devices)
@@ -473,6 +477,12 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
   add_executable(segacd_z80_code_map "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/segacd/z80_code_map.c")
   target_link_libraries(segacd_z80_code_map PRIVATE z80-recomp-core::frontend)
   target_compile_features(segacd_z80_code_map PRIVATE c_std_11)
+  if(MINGW)
+    # title_inputs.py keys generated catalogs on these generators' bytes; the
+    # PE link time must not enter them.
+    target_link_options(segacd_module_recompiler PRIVATE "-Wl,--no-insert-timestamp")
+    target_link_options(segacd_z80_code_map PRIVATE "-Wl,--no-insert-timestamp")
+  endif()
   add_executable(segacd_span_recompiler "${genesis_root}/recompiler/src/main_spans.c"
     ${step_sources} "${genesis_root}/recompiler/src/rom_parser.c"
     "${genesis_root}/recompiler/src/game_config.c" "${genesis_root}/recompiler/src/toml.c")
@@ -633,8 +643,29 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
         "Semicolon-separated private AOT modules as absolute-directory|prefix entries")
       set(SEGACD_BIOS_PROBE_EXTRA_SUB_MODULES "" CACHE STRING
         "Semicolon-separated private AOT modules as absolute-directory|prefix entries")
-      set(dual_sources ${bios_sources})
+      # Generated catalogs compile as shared-operation units cut by size
+      # (tools/segacd/catalog_shards.py). Each catalog keeps its own entry
+      # table and module object there; only the per-catalog part files are
+      # replaced. Empty retains each catalog's own 32 parts (probe bring-up).
+      set(SEGACD_NATIVE_SHARD_DIR "" CACHE PATH
+        "Shared-operation native catalog units; empty compiles every catalog's own parts")
+      set(segacd_catalog_shards OFF)
+      if(SEGACD_NATIVE_SHARD_DIR)
+        if(NOT EXISTS "${SEGACD_NATIVE_SHARD_DIR}/native_catalog_sources.cmake")
+          message(FATAL_ERROR "Native catalog shards are incomplete; regenerate with tools/segacd/catalog_shards.py")
+        endif()
+        include("${SEGACD_NATIVE_SHARD_DIR}/native_catalog_sources.cmake")
+        set(segacd_catalog_shards ON)
+        set(dual_sources ${SEGACD_NATIVE_SHARD_SOURCES})
+      elseif(SEGACD_BUILD_NATIVE_RUNNER OR SEGACD_BUILD_NATIVE_PROGRAM)
+        message(FATAL_ERROR "A native program build requires SEGACD_NATIVE_SHARD_DIR")
+      else()
+        set(dual_sources ${bios_sources})
+      endif()
       foreach(pair IN ITEMS sub ram)
+        if(segacd_catalog_shards)
+          break()
+        endif()
         if(pair STREQUAL "sub")
           set(module_path "${SEGACD_BIOS_PROBE_SUB_MODULE_DIR}")
           set(module_prefix segacd_sub)
@@ -714,6 +745,8 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
           else()
             list(APPEND extra_all_prefixes "${extra_prefix}")
             list(APPEND extra_all_paths "${extra_path}")
+          endif()
+          if(all_prefix_index EQUAL -1 AND NOT segacd_catalog_shards)
             list(APPEND dual_sources "${extra_module_c}")
             foreach(part RANGE 0 31)
               if(part LESS 10)
@@ -761,7 +794,9 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
           endif()
           list(APPEND patch_sources "${SEGACD_BIOS_PROBE_SUB_PATCH_MODULE_DIR}/segacd_sub_patch_part${part}.c")
         endforeach()
-        target_sources(segacd_bios_dual_probe PRIVATE ${patch_sources})
+        if(NOT segacd_catalog_shards)
+          target_sources(segacd_bios_dual_probe PRIVATE ${patch_sources})
+        endif()
         target_include_directories(segacd_bios_dual_probe PRIVATE "${SEGACD_BIOS_PROBE_SUB_PATCH_MODULE_DIR}")
         target_compile_definitions(segacd_bios_dual_probe PRIVATE SEGACD_BIOS_PROBE_SUB_PATCH=1)
       endif()
@@ -781,7 +816,9 @@ if(NOT CMAKE_CROSSCOMPILING AND (BUILD_TESTING OR SEGACD_BUILD_TOOLS OR SEGACD_B
             endif()
             list(APPEND boot_sources "${boot_path}/${boot_prefix}_part${part}.c")
           endforeach()
-          target_sources(segacd_bios_dual_probe PRIVATE ${boot_sources})
+          if(NOT segacd_catalog_shards)
+            target_sources(segacd_bios_dual_probe PRIVATE ${boot_sources})
+          endif()
           target_include_directories(segacd_bios_dual_probe PRIVATE "${boot_path}")
           target_compile_definitions(segacd_bios_dual_probe PRIVATE
             SEGACD_BIOS_PROBE_BOOT_${cpu}=1)
