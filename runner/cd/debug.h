@@ -13,7 +13,7 @@ typedef int (*SegaCDDebugCapture)(void *user,const char *path,const SegaCDMachin
  * this is the sole place requests inspect or modify machine state. Commands
  * are newline-delimited: status; read SPACE OFFSET COUNT; write SPACE OFFSET
  * BYTE; pad PORT MASK; pause 0|1; step [FRAMES]; quit; capture PATH;
- * inspect. Numbers accept C base prefixes. read returns hex bytes; write
+ * inspect; events FIRST LAST (device event ring lines for that frame window). Numbers accept C base prefixes. read returns hex bytes; write
  * handles one byte. inspect copies cached machine state without bus accesses. */
 #if SEGACD_ENABLE_QA
 SegaCDDebugServer *segacd_debug_start(SegaCDMachine *,uint16_t port,

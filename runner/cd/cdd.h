@@ -32,4 +32,9 @@ void segacd_cdd_write(SegaCDDrive *,unsigned register_offset,uint8_t);
 /* Advances input clocks (12.5 MHz). Returns nonzero for a new status IRQ4. */
 unsigned segacd_cdd_advance(SegaCDDrive *,uint32_t clocks,SegaCDSectorSink,void *);
 uint64_t segacd_cdd_next_event(const SegaCDDrive *);
+/* Nonzero while the drive is playing, paused, scanning, seeking or track
+ * skipping on (or towards) a CD-DA track. A data read issued now moves the
+ * pickup to the data track, so the player hears the music stop; a service
+ * that replaces such a read without the drive must decline instead. */
+int segacd_cdd_audio_engaged(const SegaCDDrive *);
 #endif

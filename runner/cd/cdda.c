@@ -1,4 +1,5 @@
 #include "cdda.h"
+#include "device_events.h"
 #include <string.h>
 
 static void clear_queue(SegaCDCdda *s)
@@ -13,9 +14,15 @@ void segacd_cdda_reset(SegaCDCdda *s,uint64_t now,uint16_t fader_raw)
     s->fader_raw_target=fader_raw;segacd_fader_reset(&s->fader,fader_raw);
     (void)segacd_cdda_set_modes(s,(fader_raw&0x000Cu)!=0,(fader_raw&0x0002u)!=0);
 }
-void segacd_cdda_play(SegaCDCdda *s){if(s&&s->transport!=SEGACD_CDDA_PLAYING){clear_queue(s);s->transport=SEGACD_CDDA_PLAYING;}}
-void segacd_cdda_pause(SegaCDCdda *s){if(s){clear_queue(s);s->transport=SEGACD_CDDA_PAUSED;}}
-void segacd_cdda_stop(SegaCDCdda *s){if(s){clear_queue(s);s->transport=SEGACD_CDDA_STOPPED;}}
+static void transport(SegaCDCdda *s,uint8_t value)
+{
+    if(s->transport!=value)
+        SEGACD_DEVICE_EVENT(SEGACD_EV_CDDA_TRANSPORT,value,s->transport,0,0);
+    s->transport=value;
+}
+void segacd_cdda_play(SegaCDCdda *s){if(s&&s->transport!=SEGACD_CDDA_PLAYING){clear_queue(s);transport(s,SEGACD_CDDA_PLAYING);}}
+void segacd_cdda_pause(SegaCDCdda *s){if(s){clear_queue(s);transport(s,SEGACD_CDDA_PAUSED);}}
+void segacd_cdda_stop(SegaCDCdda *s){if(s){clear_queue(s);transport(s,SEGACD_CDDA_STOPPED);}}
 void segacd_cdda_seek(SegaCDCdda *s){if(s)clear_queue(s);}
 void segacd_cdda_clear_for_data(SegaCDCdda *s){if(s)clear_queue(s);}
 

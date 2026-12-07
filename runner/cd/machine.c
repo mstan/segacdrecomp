@@ -1,4 +1,5 @@
 #include "machine.h"
+#include "device_events.h"
 #include "video/genesis_dac.h"
 #if GENESIS_HD_JOBS
 #include "video/genesis_raster_jobs.h"
@@ -211,7 +212,12 @@ static void host_advance(void *u,uint64_t clock)
                 }
             }
         }
-        if(!line&&m->line){++m->frames;m->height=(unsigned)gvdp_screen_height(&m->vdp);}
+        if(!line&&m->line){
+            ++m->frames;m->height=(unsigned)gvdp_screen_height(&m->vdp);
+#if SEGACD_DEVICE_EVENTS_ENABLED
+            g_segacd_event_frame=(uint32_t)m->frames;
+#endif
+        }
         unsigned irq=gvdp_begin_scanline(&m->vdp,(int)line);
         if(irq&GVDP_IRQ_VBLANK){m->irq6=1;segacd_z80_irq(&m->z80);}
         if(irq&GVDP_IRQ_HBLANK)m->irq4=1;

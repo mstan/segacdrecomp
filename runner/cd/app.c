@@ -5,6 +5,7 @@
 /* Small original-program consumer for the reusable Sega CD machine.
  * Window/audio delivery never drives emulated clocks. */
 #include "machine.h"
+#include "device_events.h"
 #include "audio_native.h"
 #include "backup.h"
 #include "debug.h"
@@ -75,9 +76,43 @@ static int parse_pad(const char *text)
     if(errno||end==next||*end||!duration||mask>0xfffu||frame>UINT64_MAX-duration)return 0;
     pad_events[pad_count++]=(PadEvent){frame,duration,(uint16_t)mask};return 1;
 }
+/* Input recording playback (the recorder's SEGACD_INPUT_V1 rows, "I frame
+ * p1 p2" in hex). Rows are indexed by machine frame, the same index the
+ * recorder and --pad use. Start the run with the recording's .sav as
+ * --backup and its .config.ini as --settings to reproduce the session. */
+static uint16_t *replay_pad[2];static uint64_t replay_frames;
+static int load_replay(const char *path)
+{
+    FILE *f=fopen(path,"rb");if(!f)return 0;
+    char line[256];int ok=fgets(line,sizeof line,f)&&!strncmp(line,"SEGACD_INPUT_V1",15);
+    uint64_t capacity=0;
+    while(ok&&fgets(line,sizeof line,f)) {
+        unsigned long long frame;unsigned p1,p2;
+        if(line[0]!='I')continue;
+        if(sscanf(line,"I %llu %x %x",&frame,&p1,&p2)!=3||frame>=4000000u||p1>0xfffu||p2>0xfffu){ok=0;break;}
+        if(frame>=capacity) {
+            uint64_t grown=capacity?capacity:4096u;while(grown<=frame)grown*=2u;
+            for(unsigned port=0;port<2&&ok;++port) {
+                uint16_t *p=realloc(replay_pad[port],(size_t)grown*sizeof *p);
+                if(!p){ok=0;break;}
+                memset(p+capacity,0,(size_t)(grown-capacity)*sizeof *p);replay_pad[port]=p;
+            }
+            capacity=grown;
+        }
+        if(!ok)break;
+        replay_pad[0][frame]=(uint16_t)p1;replay_pad[1][frame]=(uint16_t)p2;
+        if(frame+1u>replay_frames)replay_frames=frame+1u;
+    }
+    if(ferror(f))ok=0;
+    fclose(f);
+    if(ok)fprintf(stdout,"Input replay: %s (%llu frames)\n",path,(unsigned long long)replay_frames);
+    return ok;
+}
+static uint16_t replay_input(unsigned port,uint64_t frame)
+{return frame<replay_frames?replay_pad[port][frame]:0;}
 static uint16_t scripted_pad(uint64_t frame)
 {
-    uint16_t buttons=0;
+    uint16_t buttons=replay_input(0,frame);
     for(size_t i=0;i<pad_count;++i)if(frame>=pad_events[i].first&&frame-pad_events[i].first<pad_events[i].duration)buttons|=pad_events[i].mask;
     return buttons;
 }
@@ -103,6 +138,23 @@ static int dump_file(const char *directory,const char *name,const void *data,siz
     FILE*f=fopen(path,"wb");if(!f)return 0;
     int ok=fwrite(data,1,bytes,f)==bytes;if(fclose(f))ok=0;return ok;
 }
+#if SEGACD_DEVICE_EVENTS_ENABLED
+static void write_device_event(void *user,const SegaCDDeviceEvent *e)
+{
+    FILE *f=user;
+    fwrite(e,sizeof *e,1,f);
+}
+/* The whole retained device event ring, oldest first, as packed
+ * SegaCDDeviceEvent records (host byte order, 24 bytes each). */
+static int dump_device_events(const char *directory)
+{
+    char path[4096];int n=snprintf(path,sizeof path,"%s/device-events.bin",directory);
+    if(n<0||(size_t)n>=sizeof path)return 0;
+    FILE*f=fopen(path,"wb");if(!f)return 0;
+    segacd_device_events_query(0,UINT32_MAX,write_device_event,f);
+    int ok=!ferror(f);if(fclose(f))ok=0;return ok;
+}
+#endif
 static int dump_state(const char *directory)
 {
     uint8_t cram_bytes[sizeof machine.vdp.cram];
@@ -127,6 +179,9 @@ static int dump_state(const char *directory)
     ok&=dump_file(directory,"cram9.be16",cram_bytes,sizeof cram_bytes);
     ok&=dump_file(directory,"vsram.be16",vsram_bytes,sizeof vsram_bytes);
     ok&=dump_file(directory,"frame.argb",segacd_machine_pixels(&machine),sizeof machine.pixels);
+#if SEGACD_DEVICE_EVENTS_ENABLED
+    ok&=dump_device_events(directory);
+#endif
     return ok;
 }
 #if SEGACD_ENABLE_QA
@@ -187,10 +242,11 @@ int main(int argc,char **argv)
         else if(i+1<argc&&!strcmp(argv[i],"--frames")){if(!parse_number(argv[++i],&frame_limit))return 2;}
         else if(i+1<argc&&!strcmp(argv[i],"--view-width")){if(!parse_number(argv[++i],&view_width)||view_width<320||view_width>title->max_view_width)return 2;}
         else if(i+1<argc&&!strcmp(argv[i],"--pad")){if(!parse_pad(argv[++i]))return 2;}
+        else if(i+1<argc&&!strcmp(argv[i],"--replay")){if(!load_replay(argv[++i])){fprintf(stderr,"Cannot read input replay %s\n",argv[i]);return 2;}}
         else {fprintf(stderr,"Unknown/incomplete option: %s\n",argv[i]);return 2;}
     }
     if((headless&&!frame_limit)||(start_paused&&!debug_requested)) {
-        fprintf(stderr,"Sega CD --bios <owned BIOS> --disc <verified SGCD> [--disc-image-sha256 <expected complete image>] [--backup file] [--settings file] [--headless --frames N --mute] [--pad frame:duration:mask] [--dump directory] [--wav file]"
+        fprintf(stderr,"Sega CD --bios <owned BIOS> --disc <verified SGCD> [--disc-image-sha256 <expected complete image>] [--backup file] [--settings file] [--headless --frames N --mute] [--pad frame:duration:mask] [--replay input.replay] [--dump directory] [--wav file]"
 #if SEGACD_ENABLE_QA
             " [--debug-port N [--start-paused]]"
 #endif
@@ -336,7 +392,7 @@ int main(int argc,char **argv)
             int block_input=headless||scripted_input_only||segacd_presentation_blocks_game_input(presentation);
             input_set_gameplay_blocked(block_input);
             uint16_t player1=scripted_pad(machine.frames)|segacd_debug_pad(debug,0)|input_current_mask(0);
-            uint16_t player2=segacd_debug_pad(debug,1);
+            uint16_t player2=replay_input(1,machine.frames)|segacd_debug_pad(debug,1);
             segacd_app_record_frame(machine.frames,player1,player2);
             segacd_machine_pad(&machine,0,player1);
             segacd_machine_pad(&machine,1,player2);
@@ -483,5 +539,5 @@ int main(int argc,char **argv)
      * not run another guest frame to manufacture future interpolation input.
      * The capture contains the explicitly counted flushed output intervals. */
     printf("Audio intervals delivered=%llu; final lookahead interval ends at stop.\n",(unsigned long long)stats.flushed_frames);
-    segacd_debug_stop(debug);audio_wav_stop();segacd_native_audio_destroy(audio);segacd_mod_shutdown();segacd_machine_close(&machine);segacd_image_close(image);SDL_Quit();return exit_code;
+    segacd_debug_stop(debug);audio_wav_stop();segacd_native_audio_destroy(audio);segacd_mod_shutdown();segacd_machine_close(&machine);segacd_image_close(image);SDL_Quit();free(replay_pad[0]);free(replay_pad[1]);return exit_code;
 }

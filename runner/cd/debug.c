@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "debug.h"
+#include "device_events.h"
 #include <diagnostics_server.h>
 #include <errno.h>
 #include <stdarg.h>
@@ -141,6 +142,13 @@ static void inspect_machine(SegaCDDebugServer*s)
           m->z80.state.iff1?"true":"false",m->z80.state.iff2?"true":"false",
           m->z80.state.im,m->z80.irq_pending,m->z80.in_step);
 }
+#if SEGACD_DEVICE_EVENTS_ENABLED
+static void debug_event_line(void *user,const SegaCDDeviceEvent *e)
+{
+    char line[160];segacd_device_event_format(e,line,sizeof line);
+    queue((SegaCDDebugServer*)user,"%s\n",line);
+}
+#endif
 static void command(SegaCDDebugServer*s,char*line)
 {
     char *save=NULL,*op=d_strtok(line," \t\r",&save);
@@ -152,6 +160,16 @@ static void command(SegaCDDebugServer*s,char*line)
             (unsigned long long)m->frames,m->coordinator.cpu[0].state.regs.PC,
             m->coordinator.cpu[1].state.regs.PC,m->z80.state.pc,result_name(m->result,0),s->paused?"true":"false");return;
     }
+#if SEGACD_DEVICE_EVENTS_ENABLED
+    if(!strcmp(op,"events")){
+        char *a=d_strtok(NULL," \t\r",&save),*b=d_strtok(NULL," \t\r",&save);uint64_t first,last;
+        if(!a||!b||!number(a,&first)||!number(b,&last)||first>last||last>UINT32_MAX||!no_more(&save)){queue(s,"{\"ok\":false,\"error\":\"events expects FIRST LAST frames\"}\n");return;}
+        size_t count=segacd_device_events_query((uint32_t)first,(uint32_t)last,debug_event_line,s);
+        uint64_t recorded,evicted;segacd_device_events_totals(&recorded,&evicted);
+        queue(s,"{\"ok\":true,\"events\":%llu,\"recorded\":%llu,\"evicted\":%llu}\n",
+            (unsigned long long)count,(unsigned long long)recorded,(unsigned long long)evicted);return;
+    }
+#endif
     if(!strcmp(op,"inspect")){
         if(!no_more(&save)){queue(s,"{\"ok\":false,\"error\":\"inspect takes no arguments\"}\n");return;}
         inspect_machine(s);return;

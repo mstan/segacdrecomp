@@ -1,4 +1,5 @@
 #include "segacd.h"
+#include "device_events.h"
 #include "sector.h"
 #include <string.h>
 
@@ -477,6 +478,7 @@ static SegaCDResult reg_write(SegaCD *s, SegaCDCpu cpu, unsigned r, uint8_t v)
     if(cpu==SEGACD_SUB && r>=0x34 && r<0x4C) {
         segacd_cdd_write(&s->drive,r,v);
         if(r==0x35) {
+            SEGACD_DEVICE_EVENT(SEGACD_EV_FADER,0,s->drive.fader,0,s->drive.cycles);
             SegaCDCddaResult result=segacd_cdda_set_fader_target_raw(&s->cdda,s->drive.fader);
             if(result!=SEGACD_CDDA_OK && !s->cdda_error)s->cdda_error=(uint8_t)result;
         }
@@ -544,15 +546,23 @@ static SegaCDResult reg_write(SegaCD *s, SegaCDCpu cpu, unsigned r, uint8_t v)
     }
     if (r == 0xC || r == 0xD) return SEGACD_OK; /* word access only */
     if (r == 0xE || r == 0xF) {
-        if (r == 0xE && cpu == SEGACD_MAIN) s->flags[0] = v;
-        if (r == 0xF && cpu == SEGACD_SUB) s->flags[1] = v;
+        if (r == 0xE && cpu == SEGACD_MAIN && s->flags[0] != v) {
+            SEGACD_DEVICE_EVENT(SEGACD_EV_COMM, r, v, s->flags[0], s->sub_cycles);
+            s->flags[0] = v;
+        }
+        if (r == 0xF && cpu == SEGACD_SUB && s->flags[1] != v) {
+            SEGACD_DEVICE_EVENT(SEGACD_EV_COMM, r, v, s->flags[1], s->sub_cycles);
+            s->flags[1] = v;
+        }
         return SEGACD_OK;
     }
     if (r >= 0x10 && r < 0x30) {
         uint16_t *word;
         if (r < 0x20) { if (cpu != SEGACD_MAIN) return SEGACD_OK; word = &s->command[(r - 0x10) / 2]; }
         else { if (cpu != SEGACD_SUB) return SEGACD_OK; word = &s->status[(r - 0x20) / 2]; }
-        *word = (r & 1u) ? (uint16_t)((*word & 0xFF00) | v) : (uint16_t)((*word & 255) | ((unsigned)v << 8));
+        uint16_t value = (r & 1u) ? (uint16_t)((*word & 0xFF00) | v) : (uint16_t)((*word & 255) | ((unsigned)v << 8));
+        if (value != *word) SEGACD_DEVICE_EVENT(SEGACD_EV_COMM, r & ~1u, value, *word, s->sub_cycles);
+        *word = value;
         return SEGACD_OK;
     }
     if (cpu != SEGACD_SUB) return SEGACD_UNMAPPED;
@@ -597,7 +607,10 @@ SegaCDResult segacd_write8(SegaCD *s, SegaCDCpu cpu, uint32_t a, uint8_t v)
             return SEGACD_OK;
         }
         if (a >= 0xFE0000u && a < 0xFE4000u) {
-            if (a & 1u) s->backup[(a - 0xFE0000u) / 2] = v;
+            if (a & 1u) {
+                SEGACD_DEVICE_EVENT(SEGACD_EV_BACKUP_WRITE, 0, (a - 0xFE0000u) / 2, v, s->sub_cycles);
+                s->backup[(a - 0xFE0000u) / 2] = v;
+            }
             return SEGACD_OK;
         }
         if (a >= 0xFF8000u && a < 0xFF8200u) return reg_write(s, cpu, a - 0xFF8000u, v);
@@ -647,6 +660,7 @@ SegaCDResult segacd_write16(SegaCD *s, SegaCDCpu cpu, uint32_t a, uint16_t v)
             if(a<(unsigned)s->write_protect*512u)return SEGACD_OK;
             p=s->prg+a;
         } else if(a>=0xFE0000u&&a<0xFE4000u) {
+            SEGACD_DEVICE_EVENT(SEGACD_EV_BACKUP_WRITE,0,(a-0xFE0000u)/2,(uint8_t)v,s->sub_cycles);
             s->backup[(a-0xFE0000u)/2]=(uint8_t)v;return SEGACD_OK;
         } else if(a>=0xFF0000u&&a<0xFF4000u) {
             rf5c164_write(&s->pcm,(a-0xFF0000u)/2,(uint8_t)v);return SEGACD_OK;

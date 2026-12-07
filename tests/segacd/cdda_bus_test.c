@@ -68,20 +68,24 @@ int main(void)
 {
     prepare(0);advance(2500000);
     CHECK(source_frames>0 && zero_frames>0 && !expect_first);
+    CHECK(segacd_cdd_audio_engaged(&cd.drive)); /* playing audio */
     CHECK(segacd_fader_current_raw(&cd.cdda.fader)==0x3100);
     command(6);advance(1250);CHECK(cd.drive.status==4);
+    CHECK(segacd_cdd_audio_engaged(&cd.drive)); /* paused on audio */
     uint64_t before_pause=source_frames;advance(1000000);
     CHECK(source_frames==before_pause && !cd.cdda.fifo_count);
     /* Resume must start the next delivered sector, never old queued bytes. */
     expect_first=1;expected_left=(cd.drive.lba+1)*196;expected_right=-2*expected_left;
     command(7);advance(1000000);CHECK(!expect_first && source_frames>before_pause);
-    command(1);advance(1250);uint64_t before_stop=source_frames;advance(500000);
+    command(1);advance(1250);CHECK(cd.drive.status==0 && !segacd_cdd_audio_engaged(&cd.drive)); /* stopped */
+    uint64_t before_stop=source_frames;advance(500000);
     CHECK(source_frames==before_stop && !cd.cdda.fifo_count);
 
     /* Last audio LBA2 remains audible for all588 frames. drive.lba already
      * points to data LBA3 while that final audio sector is being consumed. */
     prepare(1);advance(3000000);
     CHECK(cd.cdda_sectors==3 && source_frames==3u*588u && !cd.cdda.source_anchored);
+    CHECK(!segacd_cdd_audio_engaged(&cd.drive)); /* on the data track or at lead-out */
 
     CHECK(segacd_write16(&cd,SEGACD_SUB,0xFF8034,0x3104)==SEGACD_OK);
     CHECK(cd.cdda_error==SEGACD_CDDA_UNSUPPORTED);
