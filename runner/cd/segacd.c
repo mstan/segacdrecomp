@@ -21,6 +21,7 @@ static inline void stored(const uint8_t *p, size_t n)
 {
     if (segacd_store_observer) segacd_store_observer(p, n);
 }
+void segacd_stored(const uint8_t *p, size_t n) { stored(p, n); }
 void segacd_reset(SegaCD *s)
 {
     rf5c164_reset(&s->pcm);

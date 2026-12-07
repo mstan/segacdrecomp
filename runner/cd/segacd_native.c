@@ -251,6 +251,11 @@ void segacd_native_exception(unsigned vector, uint32_t return_pc, unsigned cycle
     s_active->request_cycles = cycles;
     leave(REQ_EXCEPTION);
 }
+void segacd_native_returned_elsewhere(uint32_t pc)
+{
+    ++s_active->cpu->stats.returns_elsewhere;
+    segacd_native_abandon(pc);
+}
 void segacd_native_rte(void) { leave(REQ_RTE); }
 void segacd_native_resume(void) { leave(REQ_RESUME); }
 void segacd_native_stop_cpu(uint16_t sr, uint32_t next_pc)
@@ -575,15 +580,14 @@ M68kStepResult segacd_native_run(SegaCDNativeCpu *cpu, const SegaCDNativeHost *h
                 g_cpu.PC = frame.addr;
                 continue;
             }
-            /* The body's RTS (or a stack-skipping return) at the top level
-             * follows the guest return address on the stack. */
-            uint32_t sp = g_cpu.A[7];
-            g_cpu.PC = m68k_read32(sp) & 0xFFFFFFu;
-            g_cpu.A[7] = sp + 4u;
+            /* A body returns only through a guest RTS, which popped the
+             * real return address into PC. */
             continue;
         }
         record_miss(cpu, pc);
         to_context(ctx);
+        /* The qa-stop developer profile links no floor: report the miss. */
+        if (!floor) { result = M68K_STEP_MISS; break; }
         uint64_t before = ctx->state.cycles;
         M68kStepResult step = floor(ctx);
         cpu->stats.floor_instructions += step == M68K_STEP_OK;

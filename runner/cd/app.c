@@ -441,10 +441,11 @@ int main(int argc,char **argv)
     for(unsigned n=0;n<2;++n) {
         const SegaCDNativeStats *s=&machine.coordinator.native[n].stats;
         uint64_t total=s->native_instructions+s->floor_instructions;
-        printf("Native %s instructions native=%llu floor=%llu share=%.4f entries=%llu dispatches=%llu abandons=%llu proofs=%llu/%llu exceptions=%llu interrupts=%llu slices=%llu overlays=%llu\n",
+        printf("Native %s instructions native=%llu floor=%llu share=%.4f entries=%llu dispatches=%llu abandons=%llu returns_elsewhere=%llu proofs=%llu/%llu exceptions=%llu interrupts=%llu slices=%llu overlays=%llu\n",
             n?"Sub":"Main",(unsigned long long)s->native_instructions,(unsigned long long)s->floor_instructions,
             total?(double)s->native_instructions/(double)total:0.0,(unsigned long long)s->native_entries,
             (unsigned long long)s->dispatches,(unsigned long long)s->abandons,
+            (unsigned long long)s->returns_elsewhere,
             (unsigned long long)(s->proofs-s->proof_failures),(unsigned long long)s->proofs,
             (unsigned long long)s->exceptions,(unsigned long long)s->interrupts,(unsigned long long)s->slices,
             (unsigned long long)machine.coordinator.overlay_steps[n]);

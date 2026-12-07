@@ -26,6 +26,7 @@ typedef struct {
     uint64_t native_instructions, floor_instructions;
     uint64_t dispatches, native_entries, abandons, proofs, proof_failures;
     uint64_t exceptions, interrupts, slices;
+    uint64_t returns_elsewhere;    /* native calls whose guest return moved */
 } SegaCDNativeStats;
 /* Development seed ledger: where the floor was entered other than by
  * falling through from its previous instruction, with an FNV-1a 64 of the

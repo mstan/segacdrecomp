@@ -75,8 +75,8 @@ def write_runtime_sources(output, images, inventory, disc, z80_header, z80_symbo
     lines.append('static const SegaCDOriginalBinding segacd_original_bindings[]={'+','.join(rows)+'};')
     if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',z80_symbol):raise ValueError('Invalid Z80 step symbol')
     lines+=[f'#include "{Path(z80_header).name}"',
-            f'static void (*const segacd_catalog_z80_step)(void)={z80_symbol};']
-    path=output/'segacd_app_catalog.h'
+            f'static void (*const segacd_program_z80_step)(void)={z80_symbol};']
+    path=output/'segacd_app_program.h'
     text='\n'.join(lines)+'\n'
     if not path.exists() or path.read_text(encoding='utf-8')!=text:
         path.write_text(text,encoding='utf-8')

@@ -17,4 +17,5 @@
 #define segacd_write8 reference_segacd_write8
 #define segacd_write16 reference_segacd_write16
 #define segacd_store_observer reference_segacd_store_observer
+#define segacd_stored reference_segacd_stored
 #include "../../runner/cd/segacd.c"

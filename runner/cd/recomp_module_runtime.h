@@ -35,6 +35,9 @@ SEGACD_NORETURN void segacd_native_exception(unsigned vector, uint32_t return_pc
 SEGACD_NORETURN void segacd_native_rte(void);
 SEGACD_NORETURN void segacd_native_resume(void);
 SEGACD_NORETURN void segacd_native_stop_cpu(uint16_t sr, uint32_t next_pc);
+/* A native callee returned somewhere other than its call site (its return
+ * slot was rewritten, replaced or skipped): continue at pc from the top level. */
+SEGACD_NORETURN void segacd_native_returned_elsewhere(uint32_t pc);
 
 #define GEN_MODULE_ENTER(index, entry) \
     const uint64_t _module_epoch = g_segacd_code_epoch; \
@@ -52,4 +55,17 @@ SEGACD_NORETURN void segacd_native_stop_cpu(uint16_t sr, uint32_t next_pc);
 #define GEN_MODULE_RTE() segacd_native_rte()
 #define GEN_MODULE_RESUME() segacd_native_resume()
 #define GEN_MODULE_STOP(sr, next_pc) segacd_native_stop_cpu((uint16_t)(sr), (next_pc))
+/* RTS follows the guest stack; the caller checks where it really went. */
+#define GEN_MODULE_RTS() \
+    do { \
+        uint32_t _rts_sp = g_cpu.A[7]; \
+        g_cpu.PC = m68k_read32(_rts_sp) & 0xFFFFFFu; \
+        g_cpu.A[7] = _rts_sp + 4u; \
+    } while (0)
+#define GEN_MODULE_RETURNED(return_pc) \
+    do { \
+        if ((g_cpu.PC & 0xFFFFFFu) != (uint32_t)(return_pc)) \
+            segacd_native_returned_elsewhere(g_cpu.PC); \
+    } while (0)
+#define GEN_MODULE_CONTINUE(pc) segacd_native_abandon(pc)
 #endif
