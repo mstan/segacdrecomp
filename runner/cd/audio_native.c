@@ -182,7 +182,7 @@ SegaCDNativeAudioResult segacd_native_audio_write_checked(SegaCDNativeAudio *aud
         record_result(audio,SEGACD_NATIVE_AUDIO_BACKWARDS_WRITE);
         return audio->stats.last_result;
     }
-    if(port>AUDIO_PORT_PSG) {
+    if(port>AUDIO_PORT_FM_RESET) {
         audio->stats.faults|=SEGACD_NATIVE_AUDIO_FAULT_BAD_PORT;
         record_result(audio,SEGACD_NATIVE_AUDIO_BAD_PORT);
         return audio->stats.last_result;
@@ -226,6 +226,8 @@ static void apply_write(uint8_t port,uint8_t value)
     case AUDIO_PORT_FM1_DATA: ym2612_write(1,value);break;
     case AUDIO_PORT_FM2_ADDR: ym2612_write(2,value);break;
     case AUDIO_PORT_FM2_DATA: ym2612_write(3,value);break;
+    /* The Z80 reset line also resets the YM2612. */
+    case AUDIO_PORT_FM_RESET: ym2612_write(AUDIO_PORT_FM_RESET,0);break;
     default:break;
     }
 }
