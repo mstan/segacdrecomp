@@ -349,7 +349,7 @@ int main(int argc,char **argv)
         if(window&&!renderer)renderer=SDL_CreateRenderer(window,-1,SDL_RENDERER_SOFTWARE);
         if(renderer)presentation=segacd_presentation_create(window,renderer,settings_path,mute);
         if(!presentation){fprintf(stderr,"Window/settings: %s\n",SDL_GetError());if(renderer)SDL_DestroyRenderer(renderer);if(window)SDL_DestroyWindow(window);segacd_debug_stop(debug);audio_wav_stop();segacd_native_audio_destroy(audio);segacd_machine_close(&machine);segacd_image_close(image);SDL_Quit();return 2;}
-        gamepad_init_assigned_players(1);
+        gamepad_init_assigned_players(2);
     }
     if(!GENESIS_LLE_BUILD&&title->view_create&&(!headless||view_width>320)) {
         widescreen=title->view_create(&machine,title->program());
@@ -392,7 +392,7 @@ int main(int argc,char **argv)
             int block_input=headless||scripted_input_only||segacd_presentation_blocks_game_input(presentation);
             input_set_gameplay_blocked(block_input);
             uint16_t player1=scripted_pad(machine.frames)|segacd_debug_pad(debug,0)|input_current_mask(0);
-            uint16_t player2=replay_input(1,machine.frames)|segacd_debug_pad(debug,1);
+            uint16_t player2=replay_input(1,machine.frames)|segacd_debug_pad(debug,1)|input_current_mask(1);
             segacd_app_record_frame(machine.frames,player1,player2);
             segacd_machine_pad(&machine,0,player1);
             segacd_machine_pad(&machine,1,player2);
